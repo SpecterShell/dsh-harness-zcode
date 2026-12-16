@@ -368,6 +368,28 @@ async function readSpillTail(ctx: Context, spillPath: string, signal: AbortSigna
   return ctx.fs.readText(spill, signal);
 }
 
+/**
+ * Strips either a complete `\n<cwdMarker>...` suffix or a trailing partial
+ * prefix of `\n<cwdMarker>` split across the capture byte boundary.
+ */
+export function stripTrailingCwdMarker(stdout: string, cwdMarker: string): string {
+  const fullToken = `\n${cwdMarker}`;
+  const fullIndex = stdout.lastIndexOf(fullToken);
+  if (fullIndex >= 0) {
+    const cleaned = stdout.slice(0, fullIndex);
+    return cleaned.endsWith("\r") ? cleaned.slice(0, -1) : cleaned;
+  }
+  const lastNl = stdout.lastIndexOf("\n");
+  if (lastNl >= 0) {
+    const tail = stdout.slice(lastNl);
+    if (tail.length >= 2 && tail.length < fullToken.length && fullToken.startsWith(tail)) {
+      const cleaned = stdout.slice(0, lastNl);
+      return cleaned.endsWith("\r") ? cleaned.slice(0, -1) : cleaned;
+    }
+  }
+  return stdout;
+}
+
 /** Splits captured search output into complete lines, dropping any truncated final fragment. */
 function completeOutputLines(output: ShellOutput): string[] {
   let raw = output.text;
@@ -750,12 +772,9 @@ export function apply(ctx: Context): void {
       if (!outcome.aborted && !outcome.timedOut) {
         const inlineMarker = stdout.lastIndexOf(`\n${cwdMarker}`);
         if (outcome.stdout.truncated) {
-          // Strip any partial per-call marker from the truncated capture, and
-          // only update cwd from the complete spill tail (never a truncated line).
-          if (inlineMarker >= 0) {
-            stdout = stdout.slice(0, inlineMarker);
-            if (stdout.endsWith("\r")) stdout = stdout.slice(0, -1);
-          }
+          // Strip any complete or split per-call marker from the truncated capture,
+          // and only update cwd from the complete spill tail (never a truncated line).
+          stdout = stripTrailingCwdMarker(stdout, cwdMarker);
           if (outcome.stdout.spillPath !== undefined) {
             const tail = await readSpillTail(ctx, outcome.stdout.spillPath, exec.signal);
             const tailMarker = tail.lastIndexOf(`\n${cwdMarker}`);

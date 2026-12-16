@@ -178,3 +178,14 @@ await test('an empty command is refused before a process starts', async t => {
   const { call } = await toolHost(t)
   await assert.rejects(call('Bash', { command: '   ' }), /command must be non-empty/u)
 })
+
+await test('stripTrailingCwdMarker removes split per-call markers while preserving user output', async () => {
+  const { stripTrailingCwdMarker } = await import('../../src/tools/index.ts')
+  const marker = '__ZCODE_CWD__12345678-1234-1234-1234-123456789abc:'
+  assert.equal(stripTrailingCwdMarker(`hello\n${marker}/work/sub\n`, marker), 'hello')
+  assert.equal(stripTrailingCwdMarker(`hello\r\n${marker.slice(0, 20)}`, marker), 'hello')
+  assert.equal(stripTrailingCwdMarker('hello\n__ZCO', marker), 'hello')
+  assert.equal(stripTrailingCwdMarker('hello\n', marker), 'hello\n')
+  const userLogs = 'Log header\n__ZCODE_CWD__example\nImportant diagnostic'
+  assert.equal(stripTrailingCwdMarker(userLogs, marker), userLogs)
+})
