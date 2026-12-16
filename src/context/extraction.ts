@@ -253,9 +253,23 @@ function isWriteConflict(error: unknown): boolean {
   return code === "FS_STALE_VERSION" || code === "FS_NOT_OBSERVED";
 }
 
+function intentMatchesBase(
+  intent: unknown,
+  info: { version?: unknown } | undefined,
+): boolean {
+  if (intent === undefined) return true;
+  if (typeof intent !== "object" || intent === null) return true;
+  const typed = intent as { kind?: unknown; version?: unknown };
+  if (typed.kind === "createIfAbsent") return info === undefined;
+  if (typed.kind === "replaceIfVersion") return info?.version !== undefined && typed.version === info.version;
+  return true;
+}
+
 /**
- * Guarded optimistic write: uses version-checked write intents when no host
- * policy supplies one, and on concurrent modification re-reads and re-merges
+ * Guarded optimistic write: authorizes through `fs/write-intent` while ensuring
+ * the committed version guard matches the exact content version that
+ * `computeNext(current)` merged against. If a host hook supplies a newer
+ * version or the filesystem reports a version conflict, re-reads and re-merges
  * without re-running the LLM request.
  */
 async function writeWithConflictRetry(
@@ -273,12 +287,27 @@ async function writeWithConflictRetry(
   for (let attempt = 0; attempt < MAX_WRITE_RETRIES; attempt += 1) {
     const nextContent = computeNext(current);
     if (nextContent === normalizeIndex(current)) return false;
-    const intent = await ctx.waterfall(
+    const expected = defaultWriteIntent(info);
+    const hostIntent = await ctx.waterfall(
       "fs/write-intent",
       fileTarget,
       agent,
-      () => defaultWriteIntent(info) as undefined,
+      () => expected as undefined,
     );
+    if (!intentMatchesBase(hostIntent, info)) {
+      if (attempt === MAX_WRITE_RETRIES - 1) {
+        throw Object.assign(new Error("Memory file version changed before write"), { code: "FS_STALE_VERSION" });
+      }
+      signal.throwIfAborted();
+      const refreshed = await ctx.fs.stat(fileTarget, signal);
+      if (refreshed && refreshed.type !== "file") {
+        throw new Error(`Memory target is not a file: ${ctx.fs.processPath(fileTarget)}`);
+      }
+      info = refreshed;
+      current = refreshed ? await ctx.fs.readText(fileTarget, signal) : "";
+      continue;
+    }
+    const intent = hostIntent ?? expected;
     try {
       await ctx.fs.writeText(fileTarget, nextContent, intent, signal, policy);
       return true;

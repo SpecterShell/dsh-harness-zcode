@@ -192,4 +192,21 @@ test('first pre-step after a model switch uses payload.modelSelection and worksp
   )
   const deduped = await preStep(host, agent, { provider: 'fake', model: 'fake-v2' })
   assert.equal(deduped, '', 'already-visible workspace reminder must not be duplicated on every step')
+
+  // Switching memory root A -> B -> A must re-inject A even though A appeared earlier in history.
+  settingsState.memoryEnabled = true
+  await mkdir(join(workspace, '.zcode/memory-b'), { recursive: true })
+  await writeFile(join(workspace, '.zcode/memory-b/MEMORY.md'), 'memory-beta\n', 'utf8')
+  const memA = await preStep(host, agent, { provider: 'fake', model: 'fake-v2' })
+  assert.match(memA, /memory-one/)
+  agent.session.append('user/message', createUserMessage({ content: [{ type: 'text', text: memA }], source: { kind: 'user' } }), { surfaceOp: 'append' })
+
+  settingsState.workspaceMemoryRoot = '.zcode/memory-b'
+  const memB = await preStep(host, agent, { provider: 'fake', model: 'fake-v2' })
+  assert.match(memB, /memory-beta/)
+  agent.session.append('user/message', createUserMessage({ content: [{ type: 'text', text: memB }], source: { kind: 'user' } }), { surfaceOp: 'append' })
+
+  settingsState.workspaceMemoryRoot = '.zcode/memory'
+  const memAAgain = await preStep(host, agent, { provider: 'fake', model: 'fake-v2' })
+  assert.match(memAAgain, /memory-one/, 'A -> B -> A switch must re-inject A as the latest active context')
 })

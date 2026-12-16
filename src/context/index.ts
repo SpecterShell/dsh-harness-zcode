@@ -243,15 +243,17 @@ export function apply(ctx: ContextPlugin, config: Config = {}): void {
     const current = settings(ctx);
     const workspaceRoot = current.memoryEnabled ? workspaceRootFor(ctx, payload.agent) : "";
     const contextKey = JSON.stringify({
+      cwd: resolve(cwd),
       workspaceRoot,
       memoryEnabled: current.memoryEnabled,
       workspaceMemoryRoot: current.memoryEnabled ? current.workspaceMemoryRoot : "",
+      memoryMaxBytes: current.memoryEnabled ? current.memoryMaxBytes : 0,
     });
     const existing = getPromptSnapshot(payload.agent as object);
     let snapshot = existing &&
       existing.model?.provider === targetModel?.provider &&
       existing.model?.model === targetModel?.model &&
-      (existing.contextKey === undefined || existing.contextKey === contextKey)
+      existing.contextKey === contextKey
       ? existing
       : undefined;
     if (snapshot === undefined) {
@@ -289,12 +291,28 @@ export function apply(ctx: ContextPlugin, config: Config = {}): void {
     const persistedText = snapshot.sections.find(
       (section) => section.name === "zcode:workspace-context",
     )?.text ?? "";
-    if (!persistedText) return decision;
+    const lastVisible = lastVisibleWorkspaceReminder(agent.session?.deriveMessages?.());
+    if (!persistedText) {
+      if (lastVisible === undefined || lastVisible === WORKSPACE_CONTEXT_REVOKED) {
+        return decision;
+      }
+      return {
+        ...decision,
+        messages: [
+          ...decision.messages,
+          {
+            id: randomUUID(),
+            role: "user",
+            content: [{ type: "text", text: WORKSPACE_CONTEXT_REVOKED }],
+            source: { kind: "user" },
+          },
+        ],
+      };
+    }
     const reminderText = `<system-reminder>\n${persistedText}\n</system-reminder>`;
-    // Avoid duplicating the exact workspace reminder on every step when it is
-    // already present in the visible session surface (compaction removes it,
-    // which naturally re-triggers injection on the next step).
-    if (hasVisibleReminder(agent.session?.deriveMessages?.(), reminderText)) {
+    // Compare only against the most recent visible workspace reminder so A->B->A
+    // switches re-inject A while unchanged consecutive steps avoid duplication.
+    if (lastVisible === reminderText) {
       return decision;
     }
     return {
@@ -312,19 +330,33 @@ export function apply(ctx: ContextPlugin, config: Config = {}): void {
   });
 }
 
-function hasVisibleReminder(messages: readonly unknown[] | undefined, reminderText: string): boolean {
-  if (!messages || messages.length === 0) return false;
+const WORKSPACE_CONTEXT_REVOKED =
+  "<system-reminder>\nThe previously provided workspace instructions and project memory no longer apply.\n</system-reminder>";
+
+function isWorkspaceReminderText(text: string): boolean {
+  if (text === WORKSPACE_CONTEXT_REVOKED) return true;
+  if (!text.startsWith("<system-reminder>\n") || !text.endsWith("\n</system-reminder>")) {
+    return false;
+  }
+  return text.includes("Contents of ") || text.includes("# Project memory") || text.includes("MEMORY.md");
+}
+
+function lastVisibleWorkspaceReminder(messages: readonly unknown[] | undefined): string | undefined {
+  if (!messages || messages.length === 0) return undefined;
   for (let index = messages.length - 1; index >= 0; index -= 1) {
     const message = messages[index] as {
       role?: string;
       content?: ReadonlyArray<{ type?: string; text?: string }>;
     };
     if (message?.role !== "user" || !Array.isArray(message.content)) continue;
-    if (message.content.some((block) => block?.type === "text" && block.text === reminderText)) {
-      return true;
+    for (let blockIndex = message.content.length - 1; blockIndex >= 0; blockIndex -= 1) {
+      const block = message.content[blockIndex];
+      if (block?.type === "text" && typeof block.text === "string" && isWorkspaceReminderText(block.text)) {
+        return block.text;
+      }
     }
   }
-  return false;
+  return undefined;
 }
 
 /**

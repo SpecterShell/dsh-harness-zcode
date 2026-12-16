@@ -275,11 +275,16 @@ async function target(
  * @param text Text to render.
  * @param maxBytes Maximum UTF-8 byte count including the truncation suffix.
  */
-function truncateBytes(text: string, maxBytes = OUTPUT_MAX_BYTES): { text: string; truncated: boolean } {
+function truncateBytes(
+  text: string,
+  maxBytes = OUTPUT_MAX_BYTES,
+  forceTruncated = false,
+): { text: string; truncated: boolean } {
   const bytes = Buffer.byteLength(text);
-  if (bytes <= maxBytes) return { text, truncated: false };
+  if (!forceTruncated && bytes <= maxBytes) return { text, truncated: false };
   const suffix = "\n… output truncated";
-  const kept = Buffer.from(text).subarray(0, Math.max(0, maxBytes - Buffer.byteLength(suffix)));
+  const budget = Math.max(0, maxBytes - Buffer.byteLength(suffix));
+  const kept = bytes <= budget ? Buffer.from(text) : Buffer.from(text).subarray(0, budget);
   return { text: kept.toString("utf8").replace(/\uFFFD$/u, "") + suffix, truncated: true };
 }
 
@@ -367,7 +372,7 @@ function completeOutputLines(output: ShellOutput): string[] {
   let raw = output.text;
   if (output.truncated && raw.length > 0 && !raw.endsWith("\n")) {
     const lastNewline = raw.lastIndexOf("\n");
-    raw = lastNewline < 0 ? "" : raw.slice(0, lastNewline);
+    raw = lastNewline < 0 ? "" : raw.slice(0, lastNewline + 1);
   }
   return raw.split(/\r?\n/u).filter(Boolean);
 }
@@ -739,24 +744,30 @@ export function apply(ctx: Context): void {
         stdoutMaxBytes: OUTPUT_MAX_BYTES,
       });
       let stdout = outcome.stdout.text;
-      const stderrResult = truncateBytes(outcome.stderr.text);
+      const stderrResult = truncateBytes(outcome.stderr.text, OUTPUT_MAX_BYTES, outcome.stderr.truncated);
       if (!outcome.aborted && !outcome.timedOut) {
         const inlineMarker = stdout.lastIndexOf(`\n${CWD_MARKER}`);
-        if (inlineMarker >= 0) {
-          const nextCwd = stdout.slice(inlineMarker + CWD_MARKER.length + 1).trim();
-          stdout = stdout.slice(0, inlineMarker);
-          if (stdout.endsWith("\r")) stdout = stdout.slice(0, -1);
-          if (nextCwd.length > 0) await ctx.workingDirectory.set(requireAgent(exec), nextCwd, exec.signal);
-        } else if (outcome.stdout.truncated && outcome.stdout.spillPath !== undefined) {
+        if (outcome.stdout.truncated && outcome.stdout.spillPath !== undefined) {
+          // Prefer the spill file tail so a cwd marker split across the 30 KB
+          // capture boundary never persists a half-truncated working directory.
+          if (inlineMarker >= 0) {
+            stdout = stdout.slice(0, inlineMarker);
+            if (stdout.endsWith("\r")) stdout = stdout.slice(0, -1);
+          }
           const tail = await readSpillTail(ctx, outcome.stdout.spillPath, exec.signal);
           const tailMarker = tail.lastIndexOf(`\n${CWD_MARKER}`);
           if (tailMarker >= 0) {
             const nextCwd = tail.slice(tailMarker + CWD_MARKER.length + 1).trim();
             if (nextCwd.length > 0) await ctx.workingDirectory.set(requireAgent(exec), nextCwd, exec.signal);
           }
+        } else if (inlineMarker >= 0) {
+          const nextCwd = stdout.slice(inlineMarker + CWD_MARKER.length + 1).trim();
+          stdout = stdout.slice(0, inlineMarker);
+          if (stdout.endsWith("\r")) stdout = stdout.slice(0, -1);
+          if (nextCwd.length > 0) await ctx.workingDirectory.set(requireAgent(exec), nextCwd, exec.signal);
         }
       }
-      const stdoutResult = truncateBytes(stdout);
+      const stdoutResult = truncateBytes(stdout, OUTPUT_MAX_BYTES, outcome.stdout.truncated);
       return {
         stdout: stdoutResult.text,
         stderr: stderrResult.text,

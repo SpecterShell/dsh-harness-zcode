@@ -253,4 +253,30 @@ test('concurrent extractions retry on version conflict without losing facts, and
   await runTurn(host, agentFor(sessionC))
   const repairedIndex = await readFile(join(workspace, '.zcode/memory/MEMORY.md'), 'utf8')
   assert.match(repairedIndex, /FACTS\.md/, 'missing index entry must be repaired even when no new facts are extracted')
+
+  // Even if a host fs/write-intent hook supplies a newer version than the read basis,
+  // extraction detects the mismatch, re-reads, and preserves concurrent facts.
+  let injectedNewerOnce = false
+  host.on('fs/write-intent', async (fileTarget: unknown, _actor: unknown, next: () => unknown) => {
+    if (!injectedNewerOnce && String(host.fs.processPath(fileTarget)).endsWith('FACTS.md')) {
+      injectedNewerOnce = true
+      await writeFile(join(workspace, '.zcode/memory/FACTS.md'), `${factsText}- Concurrent external fact.\n`, 'utf8')
+      const latest = await host.fs.stat(fileTarget)
+      return { kind: 'replaceIfVersion', version: latest.version }
+    }
+    return next()
+  })
+  const { model: modelD } = createFakeModel({ reply: '- Fact from session D.' })
+  host.llm.registerAdapter(['fake-d'], modelD)
+  const sessionD = await createSession(host, undefined, { meta: { cwd: workspace } })
+  sessionD.append('request/header', { header: { config: { provider: 'fake-d', model: 'fake' }, cwd: workspace }, reason: 'initial' })
+  sessionD.append('working-directory/change', { cwd: workspace })
+  setSandboxMode(sessionD, 'workspace-write')
+  sessionD.append('turn/start', { turn: 1 })
+  sessionD.append('user/message', createUserMessage({ content: [{ type: 'text', text: 'remember D' }], source: { kind: 'user' } }), { surfaceOp: 'append' })
+  sessionD.append('turn/end', { turn: 1 })
+  await runTurn(host, { ...agentFor(sessionD), options: { provider: 'fake-d', model: 'fake' } })
+  const finalFacts = await readFile(join(workspace, '.zcode/memory/FACTS.md'), 'utf8')
+  assert.match(finalFacts, /Concurrent external fact/, 'newer host write-intent must not overwrite concurrent fact')
+  assert.match(finalFacts, /Fact from session D/, 'session D fact must be merged with concurrent fact')
 })
