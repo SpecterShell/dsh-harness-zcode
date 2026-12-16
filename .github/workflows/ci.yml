@@ -20,7 +20,7 @@ permissions:
 
 env:
   NODE_VERSION: '24'
-  DSH_VERSION: '0.2.2-rc.3'
+  DSH_VERSION: '0.3.0-rc.2'
 
 jobs:
   check:
