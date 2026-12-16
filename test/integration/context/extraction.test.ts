@@ -204,3 +204,53 @@ test('extraction preserves host sandbox policy workspaceRoot and skips writes in
   assert.match(await readFile(join(workspace, '.zcode/memory/FACTS.md'), 'utf8'), /Policy root wins/)
   await assert.rejects(readFile(join(outside, '.zcode/memory/FACTS.md'), 'utf8'))
 })
+
+test('concurrent extractions retry on version conflict without losing facts, and a missing index repairs on a later turn', async (t) => {
+  const workspace = await temporary(t)
+  const host = new Context() as HostValue
+  t.after(() => host.fiber.dispose())
+  await mountSessions(host)
+  await mount(host, SessionProjectionRegistry)
+  await mount(host, LlmRuntime)
+  await mount(host, TokenMeter)
+  await mount(host, SystemPrompt)
+  await mount(host, LocalFileSystem)
+  await mount(host, WorkingDirectoryService)
+  await mount(host, SandboxPolicyService)
+
+  const { model } = createFakeModel({
+    script: [
+      { text: '- Fact from session A.' },
+      { text: '- Fact from session B.' },
+      { text: 'Nothing to save.' },
+    ],
+  })
+  host.llm.registerAdapter(['fake'], model)
+  await mount(host, context, {})
+
+  const makeSession = async (text: string) => {
+    const s = await createSession(host, undefined, { meta: { cwd: workspace } })
+    s.append('request/header', { header: { config: { provider: 'fake', model: 'fake' }, cwd: workspace }, reason: 'initial' })
+    s.append('working-directory/change', { cwd: workspace })
+    setSandboxMode(s, 'workspace-write')
+    s.append('turn/start', { turn: 1 })
+    s.append('user/message', createUserMessage({ content: [{ type: 'text', text }], source: { kind: 'user' } }), { surfaceOp: 'append' })
+    s.append('turn/end', { turn: 1 })
+    return s
+  }
+  const sessionA = await makeSession('remember A')
+  const sessionB = await makeSession('remember B')
+
+  // Run both extractions concurrently: optimistic write intent + retry must keep both facts.
+  await Promise.all([runTurn(host, agentFor(sessionA)), runTurn(host, agentFor(sessionB))])
+  const factsText = await readFile(join(workspace, '.zcode/memory/FACTS.md'), 'utf8')
+  assert.match(factsText, /Fact from session A/, 'session A fact must not be overwritten')
+  assert.match(factsText, /Fact from session B/, 'session B fact must not be overwritten')
+
+  // Simulate a prior MEMORY.md write failure by clearing MEMORY.md while FACTS.md remains.
+  await writeFile(join(workspace, '.zcode/memory/MEMORY.md'), '', 'utf8')
+  const sessionC = await makeSession('no new facts')
+  await runTurn(host, agentFor(sessionC))
+  const repairedIndex = await readFile(join(workspace, '.zcode/memory/MEMORY.md'), 'utf8')
+  assert.match(repairedIndex, /FACTS\.md/, 'missing index entry must be repaired even when no new facts are extracted')
+})

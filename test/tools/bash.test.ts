@@ -120,6 +120,39 @@ await test('exit semantics match Bash for native failures, recovered commands, c
     const thrown = await call('Bash', { command: 'throw "boom"' })
     assert.equal(thrown.status, 'failed')
     assert.notEqual(thrown.exitCode, 0)
+
+    // Embedded grep in bash search mode must report non-zero on no-match (1),
+    // invalid regex (2), and missing rg (127), and recover after a succeeding command.
+    const noMatch = await call('Bash', { command: 'grep "ZZZ_NO_MATCH_999" (Join-Path $env:WINDIR "win.ini")' })
+    assert.equal(noMatch.status, 'failed')
+    assert.equal(noMatch.exitCode, 1)
+
+    const badRegex = await call('Bash', { command: 'grep "[unclosed" (Join-Path $env:WINDIR "win.ini")' })
+    assert.equal(badRegex.status, 'failed')
+    assert.equal(badRegex.exitCode, 2)
+
+    const grepRecovered = await call('Bash', { command: 'grep "ZZZ_NO_MATCH_999" (Join-Path $env:WINDIR "win.ini"); Write-Output "ok"' })
+    assert.equal(grepRecovered.status, 'completed')
+    assert.equal(grepRecovered.exitCode, 0)
+
+    // Exercise the actual embeddedPwshSearchPrelude() missing-rg path by
+    // temporarily removing directories containing rg.exe from PATH.
+    const origPath = process.env.PATH ?? ''
+    const { existsSync } = await import('node:fs')
+    const { join: pathJoin } = await import('node:path')
+    const pathWithoutRg = origPath
+      .split(';')
+      .filter((dir) => dir && !existsSync(pathJoin(dir, 'rg.exe')))
+      .join(';')
+    process.env.PATH = pathWithoutRg
+    try {
+      const missingRg = await call('Bash', { command: 'grep foo' })
+      assert.equal(missingRg.status, 'failed')
+      assert.equal(missingRg.exitCode, 127)
+      assert.match(missingRg.stderr, /ripgrep \(rg\) is required/u)
+    } finally {
+      process.env.PATH = origPath
+    }
   }
 })
 

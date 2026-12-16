@@ -130,10 +130,19 @@ function projectPatchHunks(
     }
     let oldText = oldLines.length > 0 ? oldLines.join("\n") : null;
     let newText = newLines.join("\n");
-    // Preserve trailing-newline-only edits so diff cards do not render identical sides.
-    if (oldText !== null && oldText === newText && oldNoNewline !== newNoNewline) {
-      if (oldNoNewline) newText += "\n";
-      else oldText += "\n";
+    // Preserve trailing-newline-only edits (including "\n" <-> "" empty-line
+    // removals/additions) so diff cards never render identical sides.
+    if (oldText !== null && oldText === newText) {
+      if (oldNoNewline !== newNoNewline) {
+        if (oldNoNewline) newText += "\n";
+        else oldText += "\n";
+      } else if (oldLines.length > newLines.length) {
+        oldText += "\n";
+      } else if (newLines.length > oldLines.length) {
+        newText += "\n";
+      }
+    } else if (oldText === null && newText === "" && newLines.length > 0 && !newNoNewline) {
+      newText = "\n";
     }
     if (maxBytes !== undefined) {
       estimatedBytes += Buffer.byteLength(path) + Buffer.byteLength(newText) + (oldText === null ? 0 : Buffer.byteLength(oldText));
@@ -144,14 +153,33 @@ function projectPatchHunks(
   return diffs;
 }
 
+const PATCH_DIFF_BUDGET = {
+  context: 3,
+  maxEditLength: 4096,
+  timeout: 250,
+} as const;
+
 /**
- * Mirrors the native file tool's contextual hunk projection.
- *
- * Persisted metadata contains three context lines around each applied hunk.
+ * Shared budgeted contextual hunk computation for both Write and Edit tools so
+ * large edits cannot stall the Node event loop during presentation projection.
+ */
+function boundedHunkDiffs(
+  path: string,
+  before: string,
+  after: string,
+  maxBytes?: number,
+): FileDiff[] | undefined {
+  const patch = structuredPatch("", "", before, after, undefined, undefined, PATCH_DIFF_BUDGET);
+  if (patch === undefined) return undefined;
+  return projectPatchHunks(path, patch.hunks, maxBytes);
+}
+
+/**
+ * Mirrors the native file tool's contextual hunk projection within a strict
+ * edit-distance and time budget so a large Edit never stalls or fails.
  */
 export function computeHunkDiffs(path: string, before: string, after: string): FileDiff[] {
-  const patch = structuredPatch("", "", before, after, undefined, undefined, { context: 3 });
-  return projectPatchHunks(path, patch.hunks) ?? [];
+  return boundedHunkDiffs(path, before, after) ?? [];
 }
 
 /** Project a bounded native read-card value from the existing numbered text. */
@@ -181,13 +209,7 @@ export function writePresentationMeta(value: WriteValue) {
       diffs: [{ path: value.filePath, oldText: null, newText: value.content }],
     });
   }
-  const patch = structuredPatch("", "", value.originalFile, value.content, undefined, undefined, {
-    context: 3,
-    maxEditLength: 4096,
-    timeout: 250,
-  });
-  if (patch === undefined) return {};
-  const diffs = projectPatchHunks(value.filePath, patch.hunks, PRESENTATION_META_MAX_BYTES);
+  const diffs = boundedHunkDiffs(value.filePath, value.originalFile, value.content, PRESENTATION_META_MAX_BYTES);
   if (diffs === undefined) return {};
   return withinBudget({
     operation: value.type,

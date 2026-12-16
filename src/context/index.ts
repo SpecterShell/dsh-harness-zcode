@@ -116,6 +116,7 @@ interface ContextPlugin {
       payload: {
         agent: unknown;
         signal: AbortSignal;
+        modelSelection?: { readonly provider?: string; readonly model?: string };
       },
       next: () => Promise<
         | { kind: "reject" }
@@ -228,26 +229,37 @@ export function apply(ctx: ContextPlugin, config: Config = {}): void {
     const agent = payload.agent as {
       session?: {
         requestHeader?(): { config?: { provider?: string; model?: string } } | undefined;
+        deriveMessages?(): unknown[];
       };
       options?: { provider?: string; model?: string };
     };
+    // Prefer the active step's `modelSelection` (which reflects a model switch
+    // before the new `request/header` is logged), falling back to agent options
+    // and historical request header for minimal test doubles.
     const routed = agent.session?.requestHeader?.()?.config;
-    const provider = routed?.provider ?? agent.options?.provider;
-    const model = routed?.model ?? agent.options?.model;
+    const provider = payload.modelSelection?.provider ?? agent.options?.provider ?? routed?.provider;
+    const model = payload.modelSelection?.model ?? agent.options?.model ?? routed?.model;
     const targetModel = provider && model ? { provider, model } : undefined;
+    const current = settings(ctx);
+    const workspaceRoot = current.memoryEnabled ? workspaceRootFor(ctx, payload.agent) : "";
+    const contextKey = JSON.stringify({
+      workspaceRoot,
+      memoryEnabled: current.memoryEnabled,
+      workspaceMemoryRoot: current.memoryEnabled ? current.workspaceMemoryRoot : "",
+    });
     const existing = getPromptSnapshot(payload.agent as object);
     let snapshot = existing &&
       existing.model?.provider === targetModel?.provider &&
-      existing.model?.model === targetModel?.model
+      existing.model?.model === targetModel?.model &&
+      (existing.contextKey === undefined || existing.contextKey === contextKey)
       ? existing
       : undefined;
     if (snapshot === undefined) {
-      const current = settings(ctx);
       const instructionText = await mountedInstructionText(ctx.fs, cwd, payload.signal);
       const memoryText = current.memoryEnabled
         ? await mountedMemoryText(
             ctx.fs,
-            workspaceRootFor(ctx, payload.agent),
+            workspaceRoot,
             current.workspaceMemoryRoot,
             current.memoryMaxBytes,
             payload.signal,
@@ -270,6 +282,7 @@ export function apply(ctx: ContextPlugin, config: Config = {}): void {
               : []),
           ],
           targetModel,
+          contextKey,
         ),
       );
     }
@@ -277,6 +290,13 @@ export function apply(ctx: ContextPlugin, config: Config = {}): void {
       (section) => section.name === "zcode:workspace-context",
     )?.text ?? "";
     if (!persistedText) return decision;
+    const reminderText = `<system-reminder>\n${persistedText}\n</system-reminder>`;
+    // Avoid duplicating the exact workspace reminder on every step when it is
+    // already present in the visible session surface (compaction removes it,
+    // which naturally re-triggers injection on the next step).
+    if (hasVisibleReminder(agent.session?.deriveMessages?.(), reminderText)) {
+      return decision;
+    }
     return {
       ...decision,
       messages: [
@@ -284,12 +304,27 @@ export function apply(ctx: ContextPlugin, config: Config = {}): void {
         {
           id: randomUUID(),
           role: "user",
-          content: [{ type: "text", text: `<system-reminder>\n${persistedText}\n</system-reminder>` }],
+          content: [{ type: "text", text: reminderText }],
           source: { kind: "user" },
         },
       ],
     };
   });
+}
+
+function hasVisibleReminder(messages: readonly unknown[] | undefined, reminderText: string): boolean {
+  if (!messages || messages.length === 0) return false;
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const message = messages[index] as {
+      role?: string;
+      content?: ReadonlyArray<{ type?: string; text?: string }>;
+    };
+    if (message?.role !== "user" || !Array.isArray(message.content)) continue;
+    if (message.content.some((block) => block?.type === "text" && block.text === reminderText)) {
+      return true;
+    }
+  }
+  return false;
 }
 
 /**

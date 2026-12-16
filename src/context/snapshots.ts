@@ -120,7 +120,8 @@ export function persistPromptSnapshot(scope: object, snapshot: PromptSnapshot): 
   if (
     existing &&
     existing.model?.provider === snapshot.model?.provider &&
-    existing.model?.model === snapshot.model?.model
+    existing.model?.model === snapshot.model?.model &&
+    (snapshot.contextKey === undefined || existing.contextKey === snapshot.contextKey)
   ) {
     return existing;
   }
@@ -170,8 +171,9 @@ export function copyPromptSnapshot(parent: object, child: object): PromptSnapsho
  */
 export function replayPromptSnapshot(session: object): PromptSnapshot | undefined {
   const source = sessionOf(session);
-  const events = source.snapshotEvents?.() ?? source.ownEvents?.();
-  if (!events) return undefined;
+  if (!source.snapshotEvents && !source.ownEvents && typeof source.eventAt !== "function") {
+    return undefined;
+  }
   return scanSnapshotState(source).snapshot;
 }
 
@@ -192,6 +194,12 @@ function isPromptSnapshot(value: unknown): value is PromptSnapshot {
   if (!value || typeof value !== "object" || Array.isArray(value)) return false;
   const snapshot = value as Partial<PromptSnapshot>;
   if (typeof snapshot.snapshotFingerprint !== "string" || !Array.isArray(snapshot.sections)) {
+    return false;
+  }
+  if (
+    snapshot.contextKey !== undefined &&
+    typeof snapshot.contextKey !== "string"
+  ) {
     return false;
   }
   const model = snapshot.model;

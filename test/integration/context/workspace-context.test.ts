@@ -60,10 +60,14 @@ async function setup(t: TestContext, settings?: HostValue) {
 }
 
 /** Run the real pre-step waterfall and return the injected reminder text. */
-async function preStep(host: HostValue, agent: HostValue): Promise<string> {
+async function preStep(
+  host: HostValue,
+  agent: HostValue,
+  modelSelection?: { provider: string; model: string },
+): Promise<string> {
   const decision = await host.waterfall(
     'agent/pre-step',
-    { agent, signal: new AbortController().signal },
+    { agent, signal: new AbortController().signal, ...(modelSelection ? { modelSelection } : {}) },
     async () => ({ kind: 'enter', messages: [] }),
   )
   return (decision.messages ?? [])
@@ -145,4 +149,47 @@ test('a configured memory root that escapes the workspace is never read', async 
   if (rejection !== undefined) {
     assert.match(String(rejection), /inside the project working directory/)
   }
+})
+
+test('first pre-step after a model switch uses payload.modelSelection and workspace/memory changes invalidate snapshot', async (t) => {
+  const settingsState = {
+    headless: false,
+    memoryEnabled: true,
+    memoryExtractionEnabled: true,
+    compactionEnabled: true,
+    microcompactionEnabled: false,
+    compactionThreshold: 0.9,
+    microcompactionThreshold: 0.7,
+    memoryMaxBytes: 32 * 1024,
+    workspaceMemoryRoot: '.zcode/memory',
+  }
+  const { host, agent, workspace } = await setup(t, settingsState)
+  await writeFile(join(workspace, 'AGENTS.md'), 'version-one\n', 'utf8')
+  await mkdir(join(workspace, '.zcode/memory'), { recursive: true })
+  await writeFile(join(workspace, '.zcode/memory/MEMORY.md'), 'memory-one\n', 'utf8')
+
+  const first = await preStep(host, agent, { provider: 'fake', model: 'fake' })
+  assert.match(first, /version-one/)
+  assert.match(first, /memory-one/)
+
+  // Switch model via payload.modelSelection while historical request/header still names fake/fake.
+  await writeFile(join(workspace, 'AGENTS.md'), 'version-two\n', 'utf8')
+  const switched = await preStep(host, agent, { provider: 'fake', model: 'fake-v2' })
+  assert.match(switched, /version-two/, 'first step after model switch must not reuse stale model snapshot')
+
+  // Toggling memoryEnabled off for the same model must invalidate cached memory text.
+  settingsState.memoryEnabled = false
+  const noMemory = await preStep(host, agent, { provider: 'fake', model: 'fake-v2' })
+  assert.match(noMemory, /version-two/)
+  assert.doesNotMatch(noMemory, /memory-one/, 'disabling memory must invalidate cached workspace snapshot')
+
+  // Once the reminder is already in the visible session messages, pre-step does not duplicate it.
+  const { createUserMessage } = await native('dsh-llm')
+  agent.session.append(
+    'user/message',
+    createUserMessage({ content: [{ type: 'text', text: noMemory }], source: { kind: 'user' } }),
+    { surfaceOp: 'append' },
+  )
+  const deduped = await preStep(host, agent, { provider: 'fake', model: 'fake-v2' })
+  assert.equal(deduped, '', 'already-visible workspace reminder must not be duplicated on every step')
 })

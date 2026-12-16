@@ -50,11 +50,17 @@ export function assembleSections(input: AssembleSectionsInput): PromptSection[] 
 export function snapshotOf(
   sections: readonly PromptSection[],
   model?: PromptSnapshot["model"],
+  contextKey?: string,
 ): PromptSnapshot {
   const copied = sections.map((section) => freezeSection({ ...section }));
-  const canonical = JSON.stringify({ model, sections: copied });
+  const canonical = JSON.stringify({
+    model,
+    ...(contextKey !== undefined ? { contextKey } : {}),
+    sections: copied,
+  });
   return Object.freeze({
     ...(model ? { model: Object.freeze({ ...model }) } : {}),
+    ...(contextKey !== undefined ? { contextKey } : {}),
     sections: Object.freeze(copied),
     snapshotFingerprint: createHash("sha256").update(canonical).digest("hex"),
   });

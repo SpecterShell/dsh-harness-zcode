@@ -329,26 +329,47 @@ function shellCommand(argv: readonly string[], pwsh = false): string {
     const [program, ...rest] = argv;
     const quotedProgram = pwshQuote(program ?? "");
     const quotedArgs = rest.map(pwshQuote).join(" ");
-    const invoke = quotedArgs.length > 0 ? `& $__zcode_cmd ${quotedArgs}` : "& $__zcode_cmd";
-    return `$__zcode_cmd = Get-Command ${quotedProgram} -CommandType Application -ErrorAction SilentlyContinue; if (-not $__zcode_cmd) { Write-Error ('Command not found: ' + ${quotedProgram}); exit 127 }; $global:LASTEXITCODE = 2; ${invoke}; if ($null -eq $global:LASTEXITCODE) { exit 2 }; exit $global:LASTEXITCODE`;
+    const invoke = quotedArgs.length > 0 ? `& $__zcode_cmd.Source ${quotedArgs}` : "& $__zcode_cmd.Source";
+    return `$__zcode_cmd = Get-Command ${quotedProgram} -CommandType Application -TotalCount 1 -ErrorAction SilentlyContinue; if (-not $__zcode_cmd) { Write-Error ('Command not found: ' + ${quotedProgram}); exit 127 }; $global:LASTEXITCODE = 2; ${invoke}; if ($null -eq $global:LASTEXITCODE) { exit 2 }; exit $global:LASTEXITCODE`;
   }
   return argv.map(shellQuote).join(" ");
 }
 
+const SPILL_TAIL_BYTES = 4096;
+
 /**
- * Recovers complete stdout from the shell spill file when capture was capped.
- *
- * Bash needs the complete stream to find its trailing cwd marker even when the
- * user-visible result will later be truncated to the tool output budget.
- *
- * @param ctx Context used to read a spill file.
- * @param output Captured stream metadata from the shell provider.
- * @param signal Cancellation signal for spill resolution and reading.
+ * Recovers the trailing cwd marker from a spilled stdout file by reading only
+ * the final bounded byte window instead of decoding the entire spill file into
+ * memory. Falls back to `readText` only on minimal test doubles without
+ * `readByteRange`/`stat`.
  */
-async function fullOutput(ctx: Context, output: ShellOutput, signal: AbortSignal): Promise<string> {
-  if (!output.truncated || output.spillPath === undefined) return output.text;
-  const spill = await ctx.fs.resolve(output.spillPath, { signal });
+async function readSpillTail(ctx: Context, spillPath: string, signal: AbortSignal): Promise<string> {
+  const spill = await ctx.fs.resolve(spillPath, { signal });
+  const fsAny = ctx.fs as unknown as {
+    stat?: (target: unknown, signal?: AbortSignal) => Promise<{ size?: number } | undefined>;
+    readByteRange?: (target: unknown, range: { offset: number; length: number }, signal?: AbortSignal) => Promise<Uint8Array>;
+    readText: (target: unknown, signal?: AbortSignal) => Promise<string>;
+  };
+  if (typeof fsAny.stat === "function" && typeof fsAny.readByteRange === "function") {
+    const info = await fsAny.stat(spill, signal);
+    if (info?.size !== undefined) {
+      const length = Math.min(info.size, SPILL_TAIL_BYTES);
+      const offset = Math.max(0, info.size - length);
+      const bytes = await fsAny.readByteRange(spill, { offset, length }, signal);
+      return Buffer.from(bytes).toString("utf8");
+    }
+  }
   return ctx.fs.readText(spill, signal);
+}
+
+/** Splits captured search output into complete lines, dropping any truncated final fragment. */
+function completeOutputLines(output: ShellOutput): string[] {
+  let raw = output.text;
+  if (output.truncated && raw.length > 0 && !raw.endsWith("\n")) {
+    const lastNewline = raw.lastIndexOf("\n");
+    raw = lastNewline < 0 ? "" : raw.slice(0, lastNewline);
+  }
+  return raw.split(/\r?\n/u).filter(Boolean);
 }
 
 /**
@@ -717,16 +738,23 @@ export function apply(ctx: Context): void {
         timeoutMs: timeout,
         stdoutMaxBytes: OUTPUT_MAX_BYTES,
       });
-      let stdout = outcome.aborted || outcome.timedOut
-        ? outcome.stdout.text
-        : await fullOutput(ctx, outcome.stdout, exec.signal);
+      let stdout = outcome.stdout.text;
       const stderrResult = truncateBytes(outcome.stderr.text);
-      const marker = outcome.aborted || outcome.timedOut ? -1 : stdout.lastIndexOf(`\n${CWD_MARKER}`);
-      if (marker >= 0) {
-        const nextCwd = stdout.slice(marker + CWD_MARKER.length + 1).trim();
-        stdout = stdout.slice(0, marker);
-        if (stdout.endsWith("\r")) stdout = stdout.slice(0, -1);
-        if (nextCwd.length > 0) await ctx.workingDirectory.set(requireAgent(exec), nextCwd, exec.signal);
+      if (!outcome.aborted && !outcome.timedOut) {
+        const inlineMarker = stdout.lastIndexOf(`\n${CWD_MARKER}`);
+        if (inlineMarker >= 0) {
+          const nextCwd = stdout.slice(inlineMarker + CWD_MARKER.length + 1).trim();
+          stdout = stdout.slice(0, inlineMarker);
+          if (stdout.endsWith("\r")) stdout = stdout.slice(0, -1);
+          if (nextCwd.length > 0) await ctx.workingDirectory.set(requireAgent(exec), nextCwd, exec.signal);
+        } else if (outcome.stdout.truncated && outcome.stdout.spillPath !== undefined) {
+          const tail = await readSpillTail(ctx, outcome.stdout.spillPath, exec.signal);
+          const tailMarker = tail.lastIndexOf(`\n${CWD_MARKER}`);
+          if (tailMarker >= 0) {
+            const nextCwd = tail.slice(tailMarker + CWD_MARKER.length + 1).trim();
+            if (nextCwd.length > 0) await ctx.workingDirectory.set(requireAgent(exec), nextCwd, exec.signal);
+          }
+        }
       }
       const stdoutResult = truncateBytes(stdout);
       return {
@@ -773,7 +801,7 @@ ${command}
     $__zcode_rc = if ($global:LASTEXITCODE) { $global:LASTEXITCODE } else { 1 }
   }
 } catch {
-  $__zcode_rc = 1
+  $__zcode_rc = if ($global:LASTEXITCODE -and $global:LASTEXITCODE -ne 0) { $global:LASTEXITCODE } else { 1 }
   Write-Error $_
 } finally {
   Write-Output ("\`n${CWD_MARKER}" + (Get-Location).ProviderPath)
@@ -802,16 +830,18 @@ grep() {
 }
 
 function embeddedPwshSearchPrelude(): string {
-  // On Windows PowerShell, expose `grep` backed by `rg` and fail explicitly if
-  // `rg` is missing rather than forwarding incompatible flags to Select-String.
+  // On Windows PowerShell, alias `grep` directly to the resolved `rg` binary so
+  // native `$?` and `$global:LASTEXITCODE` propagate faithfully (no function
+  // wrapper swallowing exit status). When `rg` is absent, fail explicitly with
+  // exit code 127 instead of forwarding incompatible flags to Select-String.
   return `
-function grep {
-  $__zcode_rg = Get-Command rg -CommandType Application -ErrorAction SilentlyContinue
-  if ($__zcode_rg) {
-    & $__zcode_rg @args
-  } else {
-    Write-Error 'ripgrep (rg) is required for grep on Windows'
+$__zcode_rg = Get-Command rg -CommandType Application -TotalCount 1 -ErrorAction SilentlyContinue
+if ($__zcode_rg) {
+  Set-Alias -Name grep -Value $__zcode_rg.Source -Scope Script
+} else {
+  function grep {
     $global:LASTEXITCODE = 127
+    Write-Error 'ripgrep (rg) is required for grep on Windows' -ErrorAction Stop
   }
 }`;
 }
@@ -867,7 +897,7 @@ function registerSearchTools(ctx: Context, touches: ZCodeFileTouches): void {
       });
       if (outcome.aborted || outcome.timedOut) throw new Error("Glob search was cancelled");
       if (outcome.exitCode !== 0 && outcome.exitCode !== 1) throw new Error(outcome.stderr.text);
-      const all = outcome.stdout.text.split(/\r?\n/u).filter(Boolean);
+      const all = completeOutputLines(outcome.stdout);
       const filenames = all.slice(0, 100).map((path) => displayPath(path, workdir));
       for (const path of all.slice(0, 100)) noteTouch(touches, exec, resolve(path), displayPath(path, workdir), "glob");
       return {
@@ -964,7 +994,7 @@ function registerSearchTools(ctx: Context, touches: ZCodeFileTouches): void {
       });
       if (outcome.aborted || outcome.timedOut) throw new Error("Grep search was cancelled");
       if (outcome.exitCode !== 0 && outcome.exitCode !== 1) throw new Error(outcome.stderr.text);
-      const all = outcome.stdout.text.split(/\r?\n/u).filter(Boolean);
+      const all = completeOutputLines(outcome.stdout);
       const offset = Math.max(0, Math.trunc(args.offset ?? 0));
       const limit = args.head_limit === 0 ? Number.MAX_SAFE_INTEGER : Math.max(1, Math.trunc(args.head_limit ?? SEARCH_LIMIT));
       const page = all.slice(offset, offset + limit);

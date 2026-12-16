@@ -13,8 +13,8 @@
 import assert from 'node:assert/strict'
 import { execFile, execFileSync } from 'node:child_process'
 import { cp, mkdir, readdir, readFile, symlink } from 'node:fs/promises'
-import { existsSync } from 'node:fs'
-import { dirname, join, relative } from 'node:path'
+import { existsSync, readFileSync } from 'node:fs'
+import { dirname, join, relative, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { promisify } from 'node:util'
 import test from 'node:test'
@@ -29,7 +29,7 @@ const run = promisify(execFile)
  */
 function resolvePnpmInvocation(args: string[]): { command: string; args: string[] } {
   const execPath = process.env.npm_execpath
-  if (execPath && existsSync(execPath)) {
+  if (execPath && existsSync(execPath) && /pnpm/iu.test(execPath)) {
     if (/\.(?:c|m)?js$/iu.test(execPath)) {
       return { command: process.execPath, args: [execPath, ...args] }
     }
@@ -44,6 +44,21 @@ function resolvePnpmInvocation(args: string[]): { command: string; args: string[
       .filter(Boolean)
     const nativeExe = found.find(candidate => candidate.toLowerCase().endsWith('.exe'))
     if (nativeExe) return { command: nativeExe, args }
+    for (const candidate of found) {
+      if (!/\.(?:cmd|bat)$/iu.test(candidate)) continue
+      try {
+        const shim = readFileSync(candidate, 'utf8')
+        const match = /"%~dp0\\([^"\r\n]+?\.c?js)"/iu.exec(shim)
+          ?? /%~dp0\\([^\s"\r\n]+?\.c?js)/iu.exec(shim)
+        if (match?.[1]) {
+          const entry = resolve(dirname(candidate), match[1])
+          if (existsSync(entry)) return { command: process.execPath, args: [entry, ...args] }
+        }
+      } catch {
+        // Try next candidate.
+      }
+    }
+    throw new Error(`Could not locate a direct pnpm executable or JS entrypoint from PATH: ${found.join(', ')}`)
   }
   return { command: 'pnpm', args }
 }

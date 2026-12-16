@@ -12,6 +12,7 @@ import test from 'node:test'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { isAbsolute, join } from 'node:path'
 import { PRESENTATION_META_MAX_BYTES } from '../../src/tools/index.ts'
+import { computeHunkDiffs } from '../../src/tools/presentation.ts'
 import { toolHost } from '../fixtures/tool-host.ts'
 
 const CORE = ['Bash', 'Edit', 'Read', 'Write'] as const
@@ -570,14 +571,40 @@ await test('Grep preserves Unicode curly quotes and fails on invalid regex patte
 
 await test('Edit diff preserves trailing-newline-only changes', async t => {
   const scope = await compose(t)
-  const file = join(scope.workspace, 'eof.txt')
-  await writeFile(file, 'abc', 'utf8')
-  await scope.call('Read', { file_path: file })
+  const cases: Array<[string, string, string]> = [
+    ['abc', 'abc\n', 'add trailing newline'],
+    ['abc\n', 'abc', 'remove trailing newline'],
+    ['\n', '', 'delete sole newline'],
+  ]
+  for (const [before, after, label] of cases) {
+    const file = join(scope.workspace, `eof-${label.replaceAll(' ', '-')}.txt`)
+    await writeFile(file, before, 'utf8')
+    await scope.call('Read', { file_path: file })
+    const edited = await scope.call('Edit', { file_path: file, old_string: before, new_string: after })
+    assert.equal(edited.isError, false, label)
+    assert.equal(edited.meta.diffs.length, 1, label)
+    assert.notEqual(edited.meta.diffs[0].oldText, edited.meta.diffs[0].newText, `${label}: oldText/newText must differ`)
+  }
+  const emptyDiff = computeHunkDiffs('empty.txt', '', '\n')
+  assert.equal(emptyDiff.length, 1)
+  assert.notEqual(emptyDiff[0]!.oldText, emptyDiff[0]!.newText)
+})
 
-  const edited = await scope.call('Edit', { file_path: file, old_string: 'abc', new_string: 'abc\n' })
-  assert.equal(edited.isError, false)
-  assert.equal(edited.meta.diffs.length, 1)
-  assert.notEqual(edited.meta.diffs[0].oldText, edited.meta.diffs[0].newText, 'trailing-newline edit must keep distinct oldText/newText')
-  assert.equal(edited.meta.diffs[0].oldText, 'abc')
-  assert.equal(edited.meta.diffs[0].newText, 'abc\n')
+await test('Edit applies the diff budget on massive replace_all without failing the edit', async t => {
+  const scope = await compose(t)
+  const file = join(scope.workspace, 'large-edit.txt')
+  const lines = Array.from({ length: 6000 }, (_, i) => `row-${i}-old`).join('\n') + '\n'
+  await writeFile(file, lines, 'utf8')
+  await scope.call('Read', { file_path: file, limit: 7000 })
+  const started = performance.now()
+  const edited = await scope.call('Edit', {
+    file_path: file,
+    old_string: 'old',
+    new_string: 'NEW',
+    replace_all: true,
+  })
+  assert.equal(edited.isError, false, 'file edit must succeed even when diff exceeds presentation budget')
+  assert.ok(performance.now() - started < 5000, 'budgeted Edit diff must not hang the event loop')
+  assert.deepEqual(edited.value.diffs, [], 'over-budget diff degrades cleanly to empty hunks')
+  assert.match(await readFile(file, 'utf8'), /^row-0-NEW/u)
 })

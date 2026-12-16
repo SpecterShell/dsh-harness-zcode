@@ -2,7 +2,23 @@
  * Preset-scope tool visibility policy for ZCode compositions.
  * @module
  */
-import type { SurfaceContext } from './types.js'
+import type { SurfaceContext, ToolsServiceLike } from './types.js'
+
+/**
+ * Read inherited restrictable host tool names from DSH 0.3.0-rc.2's
+ * `ToolsService`. Encapsulated here because `names()` is marked `private` in
+ * DSH 0.3.0-rc.2's declarations and has no public equivalent yet.
+ */
+function restrictableHostToolNames(tools: ToolsServiceLike): ReadonlySet<string> {
+  if (typeof tools.names !== 'function') {
+    throw new Error('zcode-surface: host ctx.tools.names() is unavailable in this DSH version')
+  }
+  const result = tools.names()
+  if (!(result?.restrictable instanceof Set)) {
+    throw new Error('zcode-surface: host ctx.tools.names().restrictable returned an unexpected shape')
+  }
+  return result.restrictable
+}
 
 /** Cordis plugin name used in diagnostics and composition rows. */
 export const name = 'zcode-surface'
@@ -55,7 +71,7 @@ export function apply(ctx: SurfaceContext, config: SurfaceConfig = {}): void {
       // DSH 0.3.x restrict({ deny }) accepts unoffered names directly.
       deny = configuredDeny.filter(name => !allowed.has(name)).sort()
     } else {
-      const known = ctx.tools.names().restrictable
+      const known = restrictableHostToolNames(ctx.tools)
       deny = [...known]
         .filter(name => name !== 'run_code' && !allowed.has(name))
         .sort()

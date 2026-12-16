@@ -200,27 +200,100 @@ export async function extractTurnMemory(
     indexInfo ? ctx.fs.readText(target, signal) : "",
     factsInfo ? ctx.fs.readText(factsTarget, signal) : "",
   ]);
+  const existingFactsNormalized = normalizeIndex(existingFacts);
+  const existingIndexNormalized = normalizeIndex(existingIndex);
   const messages = limitedMessages(agent.session.deriveMessages());
   if (!messages.length) return "no-op";
   const extracted = await requestEntries(ctx, agent, route, messages, existingFacts, signal);
   const mergedFacts = mergeMemoryFacts(existingFacts, extracted);
-  if (mergedFacts === normalizeIndex(existingFacts)) return "no-op";
   const mergedIndex = ensureMemoryIndexEntry(existingIndex);
+  const factsChanged = mergedFacts !== existingFactsNormalized;
+  const indexChanged = mergedIndex !== existingIndexNormalized;
+  if (!factsChanged && (!mergedFacts || !indexChanged)) return "no-op";
 
   await mkdir(dirname(ctx.fs.processPath(factsTarget)), { recursive: true });
-  const factsIntent = await ctx.waterfall("fs/write-intent", factsTarget, agent, () => undefined);
-  await ctx.fs.writeText(
-    factsTarget,
-    mergedFacts,
-    factsIntent,
-    signal,
-    policy,
-  );
-  if (mergedIndex !== normalizeIndex(existingIndex)) {
-    const indexIntent = await ctx.waterfall("fs/write-intent", target, agent, () => undefined);
-    await ctx.fs.writeText(target, mergedIndex, indexIntent, signal, policy);
+  let wrote = false;
+  if (factsChanged) {
+    wrote = await writeWithConflictRetry(
+      ctx,
+      agent,
+      policy,
+      factsTarget,
+      factsInfo,
+      existingFacts,
+      (latest) => mergeMemoryFacts(latest, extracted),
+      signal,
+    ) || wrote;
   }
-  return "written";
+  if (indexChanged) {
+    wrote = await writeWithConflictRetry(
+      ctx,
+      agent,
+      policy,
+      target,
+      indexInfo,
+      existingIndex,
+      (latest) => ensureMemoryIndexEntry(latest),
+      signal,
+    ) || wrote;
+  }
+  return wrote ? "written" : "no-op";
+}
+
+const MAX_WRITE_RETRIES = 4;
+
+function defaultWriteIntent(info: { version?: unknown } | undefined): unknown {
+  return info?.version !== undefined
+    ? { kind: "replaceIfVersion", version: info.version }
+    : { kind: "createIfAbsent" };
+}
+
+function isWriteConflict(error: unknown): boolean {
+  const code = (error as { code?: unknown })?.code;
+  return code === "FS_STALE_VERSION" || code === "FS_NOT_OBSERVED";
+}
+
+/**
+ * Guarded optimistic write: uses version-checked write intents when no host
+ * policy supplies one, and on concurrent modification re-reads and re-merges
+ * without re-running the LLM request.
+ */
+async function writeWithConflictRetry(
+  ctx: ExtractionContext,
+  agent: AgentLike,
+  policy: SandboxExecutionPolicy,
+  fileTarget: unknown,
+  initialInfo: { type: string; version?: unknown } | undefined,
+  initialContent: string,
+  computeNext: (current: string) => string,
+  signal: AbortSignal,
+): Promise<boolean> {
+  let info = initialInfo;
+  let current = initialContent;
+  for (let attempt = 0; attempt < MAX_WRITE_RETRIES; attempt += 1) {
+    const nextContent = computeNext(current);
+    if (nextContent === normalizeIndex(current)) return false;
+    const intent = await ctx.waterfall(
+      "fs/write-intent",
+      fileTarget,
+      agent,
+      () => defaultWriteIntent(info) as undefined,
+    );
+    try {
+      await ctx.fs.writeText(fileTarget, nextContent, intent, signal, policy);
+      return true;
+    } catch (error) {
+      if (!isWriteConflict(error) || attempt === MAX_WRITE_RETRIES - 1) throw error;
+      signal.throwIfAborted();
+      const refreshed = await ctx.fs.stat(fileTarget, signal);
+      if (refreshed && refreshed.type !== "file") {
+        throw new Error(`Memory target is not a file: ${ctx.fs.processPath(fileTarget)}`);
+      }
+      info = refreshed;
+      current = refreshed ? await ctx.fs.readText(fileTarget, signal) : "";
+    }
+  }
+  return false;
 }
 
 /**
@@ -312,7 +385,11 @@ function limitedMessages(messages: unknown[]): unknown[] {
     };
     if (message.role !== "user" && message.role !== "assistant") continue;
     const content = message.content
-      ?.filter((block) => block.type === "text" && typeof block.text === "string")
+      ?.filter((block) =>
+        block.type === "text" &&
+        typeof block.text === "string" &&
+        !(message.role === "user" && isSystemReminderBlock(block.text)),
+      )
       .map((block) => ({ type: "text", text: block.text }));
     if (content?.length) {
       restricted.push({
@@ -323,6 +400,11 @@ function limitedMessages(messages: unknown[]): unknown[] {
     }
   }
   return restricted.slice(-MEMORY_EXTRACTION_MAX_MESSAGES);
+}
+
+function isSystemReminderBlock(text: string): boolean {
+  const trimmed = text.trim();
+  return trimmed.startsWith("<system-reminder>") && trimmed.endsWith("</system-reminder>");
 }
 
 /**

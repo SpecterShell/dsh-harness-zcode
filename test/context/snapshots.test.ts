@@ -196,4 +196,21 @@ test('incremental seq cache avoids full event replay when session seq is unchang
   appendPluginRecord(session, PROMPT_SNAPSHOT_EVENT, { snapshot: snapB })
   assert.deepEqual(getPromptSnapshot(session), snapB)
   assert.equal(fullScans, scansAfterPersist, 'incremental scan reads only newly appended events via eventAt')
+
+  // Direct replayPromptSnapshot also uses the seq cache without scanning twice.
+  const fresh = fakeSession()
+  persistPromptSnapshot(fresh, snapA)
+  let replayScans = 0
+  const reloadTarget = {
+    get seq() { return fresh.seq },
+    eventAt: (index: number) => fresh.eventAt(index as any),
+    snapshotEvents: () => {
+      replayScans += 1
+      return fresh.snapshotEvents()
+    },
+  }
+  assert.deepEqual(replayPromptSnapshot(reloadTarget), snapA)
+  assert.equal(replayScans, 1, 'initial replayPromptSnapshot scans snapshotEvents once, not twice')
+  assert.deepEqual(replayPromptSnapshot(reloadTarget), snapA)
+  assert.equal(replayScans, 1, 'cached replayPromptSnapshot avoids rescanning snapshotEvents')
 })

@@ -88,12 +88,13 @@ jobs:
             assert.equal(typeof entry, 'string', 'Missing package entry point')
             assert(files.has('package/' + entry.replace(/^\.\//, '')), 'Missing entry point: ' + entry)
           }
-          if (process.env.GITHUB_REF_TYPE === 'tag') {
+          if (process.env.GITHUB_REF_TYPE === 'tag' || process.env.INPUT_SOURCE_TAG) {
             assert.equal(process.env.SOURCE_TAG, 'v' + manifest.version, 'Tag must match the package version')
           }
           console.log(`Validated ${archive} (${files.size} files)`)
           NODE
         env:
+          INPUT_SOURCE_TAG: ${{ inputs.source-tag }}
           SOURCE_TAG: ${{ inputs.source-tag || github.ref_name }}
       - name: Upload the package artifact
         if: ${{ inputs.upload-artifact }}

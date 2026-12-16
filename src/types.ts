@@ -10,9 +10,13 @@ export interface ToolsNames {
   readonly known: ReadonlySet<string>
 }
 
-/** Tool registry operations needed to install and dispose a deny mask. */
+/**
+ * Tool registry operations needed to install and dispose a deny mask.
+ * Note: `names()` is a TypeScript-private runtime method on DSH 0.3.0-rc.2's
+ * `ToolsService` (accessed through a guarded adapter in `surface.ts`).
+ */
 export interface ToolsServiceLike {
-  names(scope?: unknown): ToolsNames
+  names?(scope?: unknown): ToolsNames
   restrict(filter: { deny: readonly string[] }): () => void
 }
 
