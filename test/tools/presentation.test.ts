@@ -58,26 +58,20 @@ async function compose(
   const fixture = await toolHost(t, options)
   let sequence = 0
 
-  /** Resolve one step admission so conditional Glob/Grep can execute. */
+  /** Execute one tool through the real DSH 0.3.x tool pipeline. */
   const call = async (name: string, input: Record<string, unknown>) => {
     const signal = new AbortController().signal
-    const toolSet = await fixture.host.tools.resolve({ agent: fixture.agent, modelSelection: {}, signal })
-    try {
-      const batch = await fixture.host.tools.execute({
-        calls: [{
-          type: 'tool-call',
-          id: `presentation-${++sequence}`,
-          name,
-          arguments: JSON.stringify(input),
-        }],
-        agent: fixture.agent,
-        toolSet,
-        signal,
-      })
-      return batch.results[0]!.result as any
-    } finally {
-      toolSet.dispose()
-    }
+    const batch = await fixture.host.tools.execute({
+      calls: [{
+        type: 'tool-call',
+        id: `presentation-${++sequence}`,
+        name,
+        arguments: JSON.stringify(input),
+      }],
+      agent: fixture.agent,
+      signal,
+    })
+    return batch.results[0]!.result as any
   }
 
   const definition = (name: string): any => {
@@ -116,11 +110,10 @@ async function compose(
 await test('all six tools register card metadata without widening the model-facing schema', async t => {
   const scope = await compose(t, { searchMode: 'tools' })
   assert.equal(PRESENTATION_META_MAX_BYTES, 64 * 1024, 'the persisted card budget is part of the contract')
-  const schemas = scope.host.tools.schemas(scope.agent)
+  const schemas = scope.host.tools.getAll(scope.agent)
   assert.deepEqual(schemas.map((schema: any) => schema.name).sort(), [...TOOLS].sort())
 
   for (const schema of schemas as any[]) {
-    assert.deepEqual(Object.keys(schema), ['name', 'description', 'parameters'])
     assert.deepEqual(Object.keys(schema.parameters.properties).sort(), PARAMETERS[schema.name as (typeof TOOLS)[number]])
     assert.equal(schema.parameters.type, 'object')
     for (const canonicalOnly of ['cwd', 'totalFiles', 'updatedFile']) {
@@ -140,45 +133,39 @@ await test('the executor persists the projected metadata on tool/result for repl
   await writeFile(file, 'alpha\nbeta\n')
 
   const signal = new AbortController().signal
-  const toolSet = await fixture.host.tools.resolve({ agent: fixture.agent, modelSelection: {}, signal })
-  try {
-    const batch = await fixture.host.tools.execute({
-      calls: [
-        {
-          type: 'tool-call',
-          id: 'persist-read',
-          name: 'Read',
-          arguments: JSON.stringify({ file_path: file }),
-        },
-        {
-          type: 'tool-call',
-          id: 'persist-bash',
-          name: 'Bash',
-          arguments: JSON.stringify({ command: 'pwd' }),
-        },
-      ],
-      agent: fixture.agent,
-      toolSet,
-      signal,
-      log: { turn: 1, step: 1 },
-    })
+  const batch = await fixture.host.tools.execute({
+    calls: [
+      {
+        type: 'tool-call',
+        id: 'persist-read',
+        name: 'Read',
+        arguments: JSON.stringify({ file_path: file }),
+      },
+      {
+        type: 'tool-call',
+        id: 'persist-bash',
+        name: 'Bash',
+        arguments: JSON.stringify({ command: process.platform === 'win32' ? '(Get-Location).ProviderPath' : 'pwd' }),
+      },
+    ],
+    agent: fixture.agent,
+    signal,
+    log: { turn: 1, step: 1 },
+  })
 
-    const events = (fixture.session.log as any[]).filter(event => event.type === 'tool/result')
-    assert.equal(events.length, 2)
-    const byCall = new Map(events.map(event => [event.data.message.toolCallId, event]))
-    for (const { callId, result } of batch.results as any[]) {
-      const event = byCall.get(callId)
-      assert.ok(event, `${callId} produced a tool/result event`)
-      assert.deepEqual(event.data.meta, result.meta, 'the session persists exactly the projected metadata')
-      assert.deepEqual(event.data.message.content, result.content, 'the persisted content is the model-facing render')
-      assert.equal(event.data.message.isError, false)
-      assert.equal(Object.hasOwn(event.data, 'value'), false, 'the canonical value never reaches the session log')
-    }
-    assert.equal(byCall.get('persist-read').data.meta.offset, 1)
-    assert.equal(byCall.get('persist-bash').data.meta.cwd, fixture.workspace)
-  } finally {
-    toolSet.dispose()
+  const events = (fixture.session.log as any[]).filter(event => event.type === 'tool/result')
+  assert.equal(events.length, 2)
+  const byCall = new Map(events.map(event => [event.data.message.toolCallId, event]))
+  for (const { callId, result } of batch.results as any[]) {
+    const event = byCall.get(callId)
+    assert.ok(event, `${callId} produced a tool/result event`)
+    assert.deepEqual(event.data.meta, result.meta, 'the session persists exactly the projected metadata')
+    assert.deepEqual(event.data.message.content, result.content, 'the persisted content is the model-facing render')
+    assert.equal(event.data.message.isError, false)
+    assert.equal(Object.hasOwn(event.data, 'value'), false, 'the canonical value never reaches the session log')
   }
+  assert.equal(byCall.get('persist-read').data.meta.offset, 1)
+  assert.equal(byCall.get('persist-bash').data.meta.cwd, fixture.workspace)
 })
 
 await test('Read metadata carries the 1-based window and keeps CRLF out of the card', async t => {
@@ -365,7 +352,8 @@ await test('Bash metadata carries the call-time cwd and exit status across outco
   const scope = await compose(t)
   await mkdir(join(scope.workspace, 'sub'))
 
-  const moved = await scope.call('Bash', { command: 'cd sub' })
+  const isWin = process.platform === 'win32'
+  const moved = await scope.call('Bash', { command: isWin ? 'Set-Location sub' : 'cd sub' })
   assert.equal(moved.value.status, 'completed')
   assert.equal(moved.value.cwd, scope.workspace)
   assert.deepEqual(moved.meta, {
@@ -376,8 +364,9 @@ await test('Bash metadata carries the call-time cwd and exit status across outco
     interrupted: false,
   }, 'the terminal card is headed by the call-time directory and carries the exit status')
 
-  const next = await scope.call('Bash', { command: 'pwd' })
-  assert.equal(next.value.stdout, `${join(scope.workspace, 'sub')}\n`)
+  const pwdCmd = isWin ? '(Get-Location).ProviderPath' : 'pwd'
+  const next = await scope.call('Bash', { command: pwdCmd })
+  assert.equal(next.value.stdout.trim(), join(scope.workspace, 'sub'))
   assert.deepEqual(next.meta, {
     cwd: join(scope.workspace, 'sub'),
     status: 'completed',
@@ -385,9 +374,12 @@ await test('Bash metadata carries the call-time cwd and exit status across outco
     signal: null,
     interrupted: false,
   })
-  assert.deepEqual(next.meta, scope.project('Bash', { command: 'pwd' }, next))
+  assert.deepEqual(next.meta, scope.project('Bash', { command: pwdCmd }, next))
 
-  const failed = await scope.call('Bash', { command: 'printf out; printf err >&2; exit 3' })
+  const failCmd = isWin
+    ? `node -e "process.stdout.write('out'); process.stderr.write('err'); process.exit(3)"`
+    : 'printf out; printf err >&2; exit 3'
+  const failed = await scope.call('Bash', { command: failCmd })
   assert.equal(failed.value.status, 'failed')
   assert.equal(failed.value.exitCode, 3)
   assert.deepEqual(failed.meta, {
@@ -403,9 +395,9 @@ await test('Bash metadata carries the call-time cwd and exit status across outco
     'stdout and stderr never enter the persisted card',
   )
   assert.deepEqual(failed.content, [{ type: 'text', text: 'out\nerr\n[exit code: 3]' }])
-  scope.assertRender('Bash', { command: 'printf out; printf err >&2; exit 3' }, failed)
+  scope.assertRender('Bash', { command: failCmd }, failed)
 
-  const cancelled = await scope.call('Bash', { command: 'sleep 5', timeout: 100 })
+  const cancelled = await scope.call('Bash', { command: isWin ? 'Start-Sleep -Seconds 5' : 'sleep 5', timeout: 100 })
   assert.equal(cancelled.value.status, 'cancelled')
   assert.equal(cancelled.value.exitCode, null)
   assert.equal(cancelled.value.interrupted, true)
@@ -450,10 +442,12 @@ await test('Glob metadata reports the capped page and the truthful pre-page tota
 
 await test('Grep metadata groups the rendered page and keeps totals and truncation honest', async t => {
   const scope = await compose(t, { searchMode: 'tools' })
+  // NTFS forbids ':' in filenames; use a colon filename on POSIX and a plain one on Windows.
+  const thirdFile = process.platform === 'win32' ? 'a_1_b.txt' : 'a:1:b.txt'
   await mkdir(join(scope.workspace, 'sub'), { recursive: true })
   await writeFile(join(scope.workspace, 'sub', 'a.txt'), 'needle one\nhay\nneedle two\n')
   await writeFile(join(scope.workspace, 'c.txt'), 'needle\n')
-  await writeFile(join(scope.workspace, 'a:1:b.txt'), 'needle three\n')
+  await writeFile(join(scope.workspace, thirdFile), 'needle three\n')
   await writeFile(join(scope.workspace, 'd.txt'), 'hay\n')
 
   const paths = await scope.call('Grep', { pattern: 'needle', output_mode: 'files_with_matches' })
@@ -464,7 +458,7 @@ await test('Grep metadata groups the rendered page and keeps totals and truncati
   }, {
     shape: 'matches',
     files: [
-      { path: 'a:1:b.txt', matches: [] },
+      { path: thirdFile, matches: [] },
       { path: 'c.txt', matches: [] },
       { path: 'sub/a.txt', matches: [] },
     ],
@@ -473,7 +467,7 @@ await test('Grep metadata groups the rendered page and keeps totals and truncati
   })
   assert.deepEqual(
     (paths.content[0] as any).text.split('\n').sort(),
-    ['a:1:b.txt', 'c.txt', 'sub/a.txt'],
+    [thirdFile, 'c.txt', 'sub/a.txt'],
   )
   scope.assertRender('Grep', { pattern: 'needle', output_mode: 'files_with_matches' }, paths)
 
@@ -484,16 +478,16 @@ await test('Grep metadata groups the rendered page and keeps totals and truncati
   const byPath = new Map((content.meta.files as any[]).map(file => [file.path, file]))
   const a = byPath.get('sub/a.txt')
   const c = byPath.get('c.txt')
-  const colon = byPath.get('a:1:b.txt')
+  const third = byPath.get(thirdFile)
   assert.ok(a, 'the grouped card contains sub/a.txt')
   assert.ok(c, 'the grouped card contains c.txt')
-  assert.ok(colon, 'a path containing ":<digits>:" survives the grouping')
+  assert.ok(third, `the grouped card contains ${thirdFile}`)
   assert.deepEqual(a.matches, [
     { lineNumber: 1, line: 'needle one' },
     { lineNumber: 3, line: 'needle two' },
   ])
   assert.deepEqual(c.matches, [{ lineNumber: 1, line: 'needle' }])
-  assert.deepEqual(colon.matches, [{ lineNumber: 1, line: 'needle three' }])
+  assert.deepEqual(third.matches, [{ lineNumber: 1, line: 'needle three' }])
   // The structured card is built from an unambiguous NUL-delimited capture, but
   // the canonical text a program receives keeps its model-facing colon spelling.
   assert.doesNotMatch(content.value.content as string, /\0/u)

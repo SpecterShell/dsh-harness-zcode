@@ -12,46 +12,52 @@ import { mkdir } from 'node:fs/promises'
 import { join } from 'node:path'
 import { toolHost } from '../fixtures/tool-host.ts'
 
+const isWin = process.platform === 'win32'
+
 await test('the working directory persists while shell variables and functions do not', async t => {
   const { call, workspace } = await toolHost(t)
   await mkdir(join(workspace, 'sub'), { recursive: true })
 
-  const moved = await call('Bash', { command: 'cd sub && pwd' })
+  const moved = await call('Bash', { command: isWin ? 'Set-Location sub; (Get-Location).ProviderPath' : 'cd sub && pwd' })
   assert.equal(moved.status, 'completed')
   assert.equal(moved.stdout.trim(), join(workspace, 'sub'))
 
-  const stayed = await call('Bash', { command: 'pwd' })
+  const stayed = await call('Bash', { command: isWin ? '(Get-Location).ProviderPath' : 'pwd' })
   assert.equal(stayed.stdout.trim(), join(workspace, 'sub'), 'the next call starts where the last one ended')
 
-  await call('Bash', { command: 'export ZCODE_PROBE=carried' })
-  const env = await call('Bash', { command: 'printf "%s" "${ZCODE_PROBE-unset}"' })
+  await call('Bash', { command: isWin ? "$env:ZCODE_PROBE='carried'" : 'export ZCODE_PROBE=carried' })
+  const env = await call('Bash', { command: isWin ? "[Console]::Out.Write($(if ($env:ZCODE_PROBE) { $env:ZCODE_PROBE } else { 'unset' }))" : 'printf "%s" "${ZCODE_PROBE-unset}"' })
   assert.equal(env.stdout, 'unset', 'exports do not survive the call')
 
-  await call('Bash', { command: 'zcode_fixture() { printf carried; }; zcode_fixture' })
-  const fn = await call('Bash', { command: 'zcode_fixture 2>/dev/null || printf missing' })
+  await call('Bash', { command: isWin ? "function zcode_fixture { [Console]::Out.Write('carried') }; zcode_fixture" : 'zcode_fixture() { printf carried; }; zcode_fixture' })
+  const fn = await call('Bash', { command: isWin ? "if (Get-Command zcode_fixture -ErrorAction SilentlyContinue) { zcode_fixture } else { [Console]::Out.Write('missing') }" : 'zcode_fixture 2>/dev/null || printf missing' })
   assert.equal(fn.stdout, 'missing', 'shell functions do not survive the call')
 })
 
 await test('percent signs survive the shell wrapper', async t => {
   const { call } = await toolHost(t)
-  const result = await call('Bash', { command: "printf '100%%\n'" })
-  assert.equal(result.stdout, '100%\n', 'the command reaches bash unbaked')
+  const result = await call('Bash', { command: isWin ? "[Console]::Out.Write(\"100%`n\")" : "printf '100%%\\n'" })
+  assert.equal(result.stdout, '100%\n', 'the command reaches the shell unbaked')
 })
 
 await test('a truncated capture still recovers the working directory', async t => {
   const { call, workspace } = await toolHost(t)
   await mkdir(join(workspace, 'deep'), { recursive: true })
-  const noisy = await call('Bash', { command: `for i in $(seq 1 4000); do printf 'line-%s-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n' "$i"; done; cd deep` })
+  const noisy = await call('Bash', {
+    command: isWin
+      ? "1..4000 | ForEach-Object { [Console]::Out.WriteLine(\"line-$_-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\") }; Set-Location deep"
+      : `for i in $(seq 1 4000); do printf 'line-%s-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n' "$i"; done; cd deep`,
+  })
   assert.equal(noisy.status, 'completed')
   assert.equal(noisy.stdoutTruncated, true, 'the output exceeded the capture budget')
-  const after = await call('Bash', { command: 'pwd' })
+  const after = await call('Bash', { command: isWin ? '(Get-Location).ProviderPath' : 'pwd' })
   assert.equal(after.stdout.trim(), join(workspace, 'deep'), 'the marker survives a spilled capture')
 })
 
 await test('the timeout settles the call as cancelled and kills the command', async t => {
   const { call } = await toolHost(t)
   const started = Date.now()
-  const result = await call('Bash', { command: 'sleep 5', timeout: 100 })
+  const result = await call('Bash', { command: isWin ? 'Start-Sleep -Seconds 5' : 'sleep 5', timeout: 100 })
   assert.equal(result.status, 'cancelled')
   assert.equal(result.interrupted, true)
   assert.ok(Date.now() - started < 4000, 'the command did not run to completion')
@@ -59,7 +65,11 @@ await test('the timeout settles the call as cancelled and kills the command', as
 
 await test('a non-zero exit is reported with its code and stderr', async t => {
   const { call } = await toolHost(t)
-  const failed = await call('Bash', { command: 'printf out; printf err >&2; exit 3' })
+  const failed = await call('Bash', {
+    command: isWin
+      ? "[Console]::Out.Write('out'); [Console]::Error.Write('err'); exit 3"
+      : 'printf out; printf err >&2; exit 3',
+  })
   assert.equal(failed.status, 'failed')
   assert.equal(failed.exitCode, 3)
   assert.equal(failed.interrupted, false)
@@ -77,7 +87,7 @@ await test('Bash search mode makes grep and find available without Glob and Grep
   assert.equal(grep.status, 'completed')
   assert.match(grep.stdout, /needle/u)
 
-  const find = await call('Bash', { command: 'find . -name "search.txt"' })
+  const find = await call('Bash', { command: isWin ? 'Get-ChildItem -Recurse -Filter "search.txt" -Name' : 'find . -name "search.txt"' })
   assert.match(find.stdout, /search\.txt/u)
 })
 
@@ -85,7 +95,7 @@ await test('an aborted call settles as cancelled', async t => {
   const { host, agent } = await toolHost(t)
   const tool = host.tools.get('Bash', agent)
   const controller = new AbortController()
-  const running = tool.execute({ command: 'sleep 30' }, {
+  const running = tool.execute({ command: isWin ? 'Start-Sleep -Seconds 30' : 'sleep 30' }, {
     callId: 'cancel-me',
     name: 'Bash',
     arguments: {},

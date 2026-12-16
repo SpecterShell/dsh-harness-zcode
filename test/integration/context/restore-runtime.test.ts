@@ -11,18 +11,17 @@
  * maintenance is not an option, so `ask` behaves like a skip.
  */
 import assert from 'node:assert/strict'
-import { chmod, mkdir, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import test from 'node:test'
 import type { TestContext } from 'node:test'
-import { native, mount, temporary } from '../../fixtures/native-host.ts'
+import { native, mount, mountSessions, createSession, localShellExecutor, temporary } from '../../fixtures/native-host.ts'
 import type { HostValue } from '../../fixtures/native-host.ts'
 import { createFakeModel } from '../../fixtures/fake-model.ts'
 import * as context from '../../../src/context/index.ts'
 import * as toolsRow from '../../../src/tools/index.ts'
 
 const { Context } = await native('cordis')
-const { SessionStore } = await native('dsh-session')
 const { LlmRuntime, createUserMessage } = await native('dsh-llm')
 const { TokenMeter } = await native('dsh-token-meter')
 const { SystemPrompt } = await native('dsh-system-prompt')
@@ -30,10 +29,10 @@ const { LocalFileSystem } = await native('dsh-fs-local')
 const { WorkingDirectoryService } = await native('dsh-working-directory')
 const { SessionProjectionRegistry } = await native('dsh-session-projection')
 const { ToolsService } = await native('dsh-tools')
-const { LocalBashExecutor } = await native('dsh-bash-local')
+const LocalShellExecutor = await localShellExecutor()
 const shellModule = await native('dsh-shell')
 const ShellExecutor = shellModule.default ?? shellModule
-const executorModule = await native('dsh-tool-executor-native')
+const executorModule = await native('dsh-tool-registry-native')
 const sandbox = await native('dsh-sandbox-policy')
 const SandboxPolicyService = sandbox.default ?? sandbox.SandboxPolicyService
 
@@ -41,8 +40,8 @@ async function setup(t: TestContext, override?: (path: string) => string, withEx
   const host = new Context() as HostValue
   t.after(() => host.fiber.dispose())
   const workspace = await temporary(t)
+  await mountSessions(host)
   await mount(host, SessionProjectionRegistry)
-  await mount(host, SessionStore)
   await mount(host, LlmRuntime)
   await mount(host, TokenMeter)
   await mount(host, SystemPrompt)
@@ -50,7 +49,7 @@ async function setup(t: TestContext, override?: (path: string) => string, withEx
   await mount(host, WorkingDirectoryService, { defaultDirectory: workspace })
   await mount(host, SandboxPolicyService, { mode: 'workspace-write', workspaceRoot: workspace })
   await mount(host, ShellExecutor)
-  await mount(host, LocalBashExecutor, { cwd: workspace, graceMs: 100 })
+  await mount(host, LocalShellExecutor, { cwd: workspace, graceMs: 100 })
   await mount(host, ToolsService)
   if (withExecutor) await mount(host, executorModule)
   const { model, requests } = createFakeModel()
@@ -64,7 +63,7 @@ async function setup(t: TestContext, override?: (path: string) => string, withEx
     host.provide('maintenanceReadPolicy', { verdict: (path: string) => override(path) })
   }
 
-  const session = host.sessions.create(undefined, { meta: { cwd: workspace } })
+  const session = await createSession(host, undefined, { meta: { cwd: workspace } })
   session.append('request/header', {
     header: { config: { provider: 'fake', model: 'fake' } },
     reason: 'initial',
@@ -215,7 +214,14 @@ test('a file that cannot be read at restore time is skipped, not faked', async (
   await readFile(host, agent, 'call-a', join(workspace, 'locked.txt'))
   await readFile(host, agent, 'call-b', join(workspace, 'open.txt'))
 
-  await chmod(join(workspace, 'locked.txt'), 0o000)
+  if (process.platform === 'win32') {
+    // NTFS ignores POSIX chmod(0o000); replacing the file with a directory
+    // triggers an unreadable-target error on restore without touching ACLs.
+    await rm(join(workspace, 'locked.txt'))
+    await mkdir(join(workspace, 'locked.txt'))
+  } else {
+    await chmod(join(workspace, 'locked.txt'), 0o000)
+  }
   await writeFile(join(workspace, 'open.txt'), 'open body two\n', 'utf8')
   const before = requests.length
   await (await compactionOf(host)).compactNow(agent, new AbortController().signal)

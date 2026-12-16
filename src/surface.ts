@@ -44,11 +44,28 @@ export function apply(ctx: SurfaceContext, config: SurfaceConfig = {}): void {
   const sync = (): void => {
     if (syncing) return
     const allowed = new Set([...configured, ...(ctx.get('zcodeSettings')?.surfaceAllow() ?? [])])
-    const known = ctx.tools.view().restrictableNames
-    const deny = (denyOnly === undefined
-      ? [...known].filter(name => name !== 'run_code' && !allowed.has(name))
-      : denyOnly.filter(name => known.has(name) && name !== 'run_code' && !allowed.has(name))
-    ).sort()
+    let deny: string[]
+    if (typeof ctx.tools.view === 'function') {
+      const known = ctx.tools.view().restrictableNames
+      deny = (denyOnly === undefined
+        ? [...known].filter(name => name !== 'run_code' && !allowed.has(name))
+        : denyOnly.filter(name => known.has(name) && name !== 'run_code' && !allowed.has(name))
+      ).sort()
+    } else if (denyOnly !== undefined) {
+      // DSH 0.3.x restrict({ deny }) accepts unoffered names directly.
+      deny = denyOnly.filter(name => name !== 'run_code' && !allowed.has(name)).sort()
+    } else {
+      let known: readonly { readonly name: string }[]
+      try {
+        known = ctx.tools.getAll?.() ?? []
+      } catch {
+        // The unscoped root may not be mounted yet; tools/change will re-run sync.
+        return
+      }
+      deny = [...new Set(known.map(tool => tool.name))]
+        .filter(name => name !== 'run_code' && !allowed.has(name))
+        .sort()
+    }
     if (deny.length === masked.length && deny.every((name, index) => name === masked[index])) return
     syncing = true
     try {

@@ -83,6 +83,7 @@ interface ShellRunResult {
 }
 
 interface ShellService {
+  readonly program?: { readonly dialect: "bash" | "pwsh"; readonly executable: string };
   resolve(request: {
     command: string;
     workdir: string;
@@ -292,11 +293,31 @@ function shellQuote(value: string): string {
 }
 
 /**
+ * Quotes one value as a literal PowerShell single-quoted string.
+ *
+ * @param value Untrusted argument that must not be expanded by PowerShell.
+ */
+function pwshQuote(value: string): string {
+  return `'${value.replaceAll("'", "''")}'`;
+}
+
+/**
+ * Detects whether the active shell provider uses the PowerShell dialect.
+ *
+ * @param shell Resolved host shell service.
+ */
+function isPwshShell(shell: ShellService): boolean {
+  return shell.program?.dialect === "pwsh";
+}
+
+/**
  * Builds a shell command from literal argv values without shell expansion.
  *
  * @param argv Arguments to quote and join.
+ * @param pwsh Whether to format for PowerShell instead of POSIX bash.
  */
-function shellCommand(argv: readonly string[]): string {
+function shellCommand(argv: readonly string[], pwsh = false): string {
+  if (pwsh) return `& ${argv.map(pwshQuote).join(" ")}; exit $LASTEXITCODE`;
   return argv.map(shellQuote).join(" ");
 }
 
@@ -672,10 +693,10 @@ export function apply(ctx: Context): void {
         throw new ToolArgsError(["timeout must be between 1 and 600000 milliseconds"]);
       }
       const workdir = await cwd(ctx, exec);
-      const prelude = searchMode(ctx) === "bash" ? embeddedSearchPrelude() : "";
-      const script = `${prelude}
-trap 'status=$?; printf "\\n${CWD_MARKER}%s\\n" "$PWD"; exit "$status"' EXIT
-eval -- ${shellQuote(args.command)}`;
+      const pwsh = isPwshShell(shellService(ctx));
+      const script = pwsh
+        ? buildPwshScript(args.command, searchMode(ctx) === "bash")
+        : buildBashScript(args.command, searchMode(ctx) === "bash");
       const outcome = await executeShell(ctx, exec, {
         command: script,
         workdir,
@@ -690,6 +711,7 @@ eval -- ${shellQuote(args.command)}`;
       if (marker >= 0) {
         const nextCwd = stdout.slice(marker + CWD_MARKER.length + 1).trim();
         stdout = stdout.slice(0, marker);
+        if (stdout.endsWith("\r")) stdout = stdout.slice(0, -1);
         if (nextCwd.length > 0) await ctx.workingDirectory.set(requireAgent(exec), nextCwd, exec.signal);
       }
       const stdoutResult = truncateBytes(stdout);
@@ -701,7 +723,7 @@ eval -- ${shellQuote(args.command)}`;
           : outcome.exitCode === 0 && outcome.sandbox?.denied !== true
             ? "completed" as const
             : "failed" as const,
-        exitCode: outcome.exitCode,
+        exitCode: outcome.aborted || outcome.timedOut ? null : outcome.exitCode,
         signal: outcome.signal,
         cwd: workdir,
         interrupted: outcome.aborted || outcome.timedOut,
@@ -712,6 +734,36 @@ eval -- ${shellQuote(args.command)}`;
   }));
 
   registerSearchTools(ctx, touches);
+}
+
+function buildBashScript(command: string, includeSearchPrelude: boolean): string {
+  const prelude = includeSearchPrelude ? embeddedSearchPrelude() : "";
+  return `${prelude}
+trap 'status=$?; printf "\\n${CWD_MARKER}%s\\n" "$PWD"; exit "$status"' EXIT
+eval -- ${shellQuote(command)}`;
+}
+
+function buildPwshScript(command: string, includeSearchPrelude: boolean): string {
+  const prelude = includeSearchPrelude ? embeddedPwshSearchPrelude() : "";
+  // ConstrainedLanguage-safe wrapper (no .NET static calls like [Console] or [scriptblock])
+  // so it works inside dsh-pwsh-sandbox read-only / workspace-write sandboxes.
+  return `${prelude}
+$global:LASTEXITCODE = 0
+$__zcode_rc = 0
+try {
+${command}
+  if ($LASTEXITCODE) {
+    $__zcode_rc = $LASTEXITCODE
+  } elseif (-not $?) {
+    $__zcode_rc = 1
+  }
+} catch {
+  $__zcode_rc = 1
+  Write-Error $_
+} finally {
+  Write-Output ("\`n${CWD_MARKER}" + (Get-Location).ProviderPath)
+}
+if ($__zcode_rc -ne 0) { exit $__zcode_rc }`;
 }
 
 /**
@@ -734,6 +786,17 @@ grep() {
 }`;
 }
 
+function embeddedPwshSearchPrelude(): string {
+  return `
+function grep {
+  if (Get-Command rg -ErrorAction SilentlyContinue) {
+    & rg @args
+  } else {
+    Select-String @args
+  }
+}`;
+}
+
 /**
  * Registers dedicated Glob and Grep tools for `searchMode: "tools"`.
  *
@@ -741,11 +804,14 @@ grep() {
  * 1 as an empty result, bound the model-facing page, and record matching file
  * paths without making those search touches eligible for restore.
  *
+ * DSH 0.3.x removed `tools.register(def, { when })`, so registration tracks
+ * live `searchMode` updates via `settings/document-updated` and disposes cleanly.
+ *
  * @param ctx Cordis context on which conditional tools are registered.
  * @param touches Per-Agent touch store shared with the core file tools.
  */
 function registerSearchTools(ctx: Context, touches: ZCodeFileTouches): void {
-  ctx.tools.register(defineTool({
+  const globDefinition = defineTool({
     name: "Glob",
     description: 'Fast file pattern matching. Supports glob patterns like "**/*.js" or "src/**/*.ts". Returns matching file paths sorted by modification time.',
     parameters: {
@@ -773,8 +839,9 @@ function registerSearchTools(ctx: Context, touches: ZCodeFileTouches): void {
       const started = performance.now();
       const workdir = await cwd(ctx, exec);
       const root = args.path ? resolve(workdir, args.path) : workdir;
+      const pwsh = isPwshShell(shellService(ctx));
       const outcome = await executeShell(ctx, exec, {
-        command: shellCommand(["rg", "--files", `--glob=${args.pattern}`, "--sort=modified", "--hidden", "--glob=!**/.git/**", "--", root]),
+        command: shellCommand(["rg", "--files", `--glob=${args.pattern}`, "--sort=modified", "--hidden", "--glob=!**/.git/**", "--", root], pwsh),
         workdir,
         timeoutMs: 120_000,
         stdoutMaxBytes: 2_000_000,
@@ -792,9 +859,9 @@ function registerSearchTools(ctx: Context, touches: ZCodeFileTouches): void {
         truncated: outcome.stdout.truncated || all.length > 100,
       };
     },
-  }), { when: () => searchMode(ctx) === "tools" });
+  });
 
-  ctx.tools.register(defineTool({
+  const grepDefinition = defineTool({
     name: "Grep",
     description: "Content search built on ripgrep-compatible regular expressions.",
     parameters: {
@@ -864,13 +931,14 @@ function registerSearchTools(ctx: Context, touches: ZCodeFileTouches): void {
       const argv = mode === "files_with_matches"
         ? ["--files-with-matches"]
         : mode === "count"
-          ? ["--count"]
+          ? ["--count", "--with-filename", "--null"]
           : ["--line-number", "--with-filename", "--null"];
       if (args["-i"]) argv.push("--ignore-case");
       if (args.glob) argv.push(`--glob=${args.glob}`);
       argv.push("--", args.pattern, root);
+      const pwsh = isPwshShell(shellService(ctx));
       const outcome = await executeShell(ctx, exec, {
-        command: shellCommand(["rg", ...argv]),
+        command: shellCommand(["rg", ...argv], pwsh),
         workdir,
         timeoutMs: 120_000,
         stdoutMaxBytes: 2_000_000,
@@ -885,7 +953,12 @@ function registerSearchTools(ctx: Context, touches: ZCodeFileTouches): void {
       const cardFiles = new Map<string, { path: string; matches: Array<{ lineNumber: number; line: string }> }>();
       for (const line of page) {
         const contentMatch = mode === "content" ? /^(.*)\0([1-9][0-9]*):(.*)$/u.exec(line) : null;
-        const candidate = mode === "files_with_matches" ? line : contentMatch?.[1];
+        const countMatch = mode === "count" ? /^(.*)\0([0-9]+)$/u.exec(line) ?? /^(.*):([0-9]+)$/u.exec(line) : null;
+        const candidate = mode === "files_with_matches"
+          ? line
+          : mode === "count"
+            ? countMatch?.[1]
+            : contentMatch?.[1];
         if (candidate === undefined) continue;
         const canonical = isAbsolute(candidate) ? candidate : resolve(workdir, candidate);
         paths.add(canonical);
@@ -912,5 +985,28 @@ function registerSearchTools(ctx: Context, touches: ZCodeFileTouches): void {
         truncated: outcome.stdout.truncated || offset + page.length < all.length,
       };
     },
-  }), { when: () => searchMode(ctx) === "tools" });
+  });
+
+  let disposeTools: Array<() => void> = [];
+  const sync = (): void => {
+    const enabled = searchMode(ctx) === "tools";
+    if (enabled && disposeTools.length === 0) {
+      disposeTools = [
+        ctx.tools.register(globDefinition),
+        ctx.tools.register(grepDefinition),
+      ];
+    } else if (!enabled && disposeTools.length > 0) {
+      const current = disposeTools;
+      disposeTools = [];
+      for (const dispose of current) dispose();
+    }
+  };
+
+  ctx.effect(() => () => {
+    const current = disposeTools;
+    disposeTools = [];
+    for (const dispose of current) dispose();
+  }, "zcode: search tools");
+  (ctx as { on(event: string, listener: () => void): void }).on("settings/document-updated", sync);
+  sync();
 }

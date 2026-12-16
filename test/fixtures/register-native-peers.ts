@@ -12,12 +12,17 @@ import { installedHostAnchor } from './native-anchor.ts'
 
 const anchor = installedHostAnchor()
 const require = createRequire(anchor)
-const sessionEntry = pathToFileURL(realpathSync(require.resolve('@deepseek-ai/dsh-session'))).href
+const mapped = new Map<string, string>(
+  ['@deepseek-ai/dsh-session', '@deepseek-ai/dsh-session-store', '@deepseek-ai/dsh-session-data'].map(
+    specifier => [specifier, pathToFileURL(realpathSync(require.resolve(specifier))).href],
+  ),
+)
 
 registerHooks({
   resolve(specifier, context, nextResolve) {
-    if (specifier === '@deepseek-ai/dsh-session') {
-      return { url: sessionEntry, shortCircuit: true }
+    const target = mapped.get(specifier)
+    if (target !== undefined) {
+      return { url: target, shortCircuit: true }
     }
     return nextResolve(specifier, context)
   },

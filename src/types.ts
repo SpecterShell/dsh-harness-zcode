@@ -11,7 +11,8 @@ export interface ToolsView {
 
 /** Tool registry operations needed to install and dispose a deny mask. */
 export interface ToolsServiceLike {
-  view(): ToolsView
+  view?(): ToolsView
+  getAll?(scope?: unknown): readonly { readonly name: string }[]
   restrict(filter: { deny: readonly string[] }): () => void
 }
 

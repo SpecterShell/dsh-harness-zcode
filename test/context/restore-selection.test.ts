@@ -9,6 +9,7 @@
  * POST_COMPACT_MAX_TOTAL_TOKENS and shouldSkipPostCompactReadStatePath.
  */
 import assert from 'node:assert/strict'
+import { resolve } from 'node:path'
 import test from 'node:test'
 import {
   RESTORE_ALWAYS_EXCLUDED_PATH_MARKERS,
@@ -133,7 +134,7 @@ test('a content read under the caps is restored verbatim and kept in state', () 
   assert.equal(entries[0]?.kind, 'content')
   assert.equal(entries[0]?.text, 'hello')
   assert.equal(entries[0]?.isPartialView, undefined)
-  assert.equal(next.get('/repo/src/a.ts')?.sourceTool, 'read')
+  assert.equal(next.get(resolve('/repo/src/a.ts'))?.sourceTool, 'read')
 })
 
 test('content over the per-file cap becomes a reference notice with a partial view', () => {
@@ -145,7 +146,7 @@ test('content over the per-file cap becomes a reference notice with a partial vi
   assert.match(entries[0]?.text ?? '', /too large to include/)
   assert.match(entries[0]?.text ?? '', /\/repo\/big\.ts/)
   assert.equal(entries[0]?.isPartialView, true)
-  assert.equal(next.get('/repo/big.ts')?.isPartialView, true)
+  assert.equal(next.get(resolve('/repo/big.ts'))?.isPartialView, true)
 })
 
 test('a too-large read becomes a reference notice and leaves no state entry', () => {

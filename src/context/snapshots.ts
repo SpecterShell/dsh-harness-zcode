@@ -1,11 +1,7 @@
 /** Stores prompt snapshots in session events with a process-local cache for live scopes. */
 
-import {
-  appendPluginRecord,
-  pluginRecordOf,
-  Session,
-  type SessionEvent,
-} from "@deepseek-ai/dsh-session";
+import type { Session, SessionEvent } from "@deepseek-ai/dsh-session";
+import { appendPluginRecord, pluginRecordOf } from "@deepseek-ai/dsh-session-store";
 
 import type { PromptSnapshot } from "./types.ts";
 

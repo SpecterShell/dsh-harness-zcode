@@ -144,7 +144,7 @@ export function applyMicrocompaction(
     },
   };
   ctx.provide("microcompaction", service);
-  (ctx.root ?? ctx).on("llm/stream", (options, next) => {
+  ctx.on("llm/stream", (options, next) => {
     const projection = options.sessionId ? pending.get(options.sessionId) : undefined;
     if (!projection) return next();
     pending.delete(options.sessionId!);

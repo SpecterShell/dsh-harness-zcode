@@ -8,10 +8,12 @@
  * or reaches the network.
  */
 import assert from 'node:assert/strict'
+import { randomUUID } from 'node:crypto'
 import { mkdir, mkdtemp, readFile, realpath, rm } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import type { TestContext } from 'node:test'
 import { installedHostAnchor } from './native-anchor.ts'
 
@@ -43,7 +45,44 @@ const require = createRequire(anchor)
  * @returns the package namespace.
  */
 export async function native(name: string): Promise<NativeModule> {
-  return import(require.resolve(`@deepseek-ai/${name}`))
+  return import(pathToFileURL(require.resolve(`@deepseek-ai/${name}`)).href)
+}
+
+/** Mount DSH 0.3.x SessionStore and in-memory PersistedSessionDataService. */
+export async function mountSessions(ctx: MountableContext): Promise<void> {
+  const { SessionStore } = await native('dsh-session-store')
+  const { PersistedSessionDataService } = await native('dsh-session-data-persisted')
+  await mount(ctx, SessionStore)
+  await mount(ctx, PersistedSessionDataService)
+}
+
+/** Create, enter, and announce a live Session in DSH 0.3.x. */
+export async function createSession(
+  ctx: HostValue,
+  id: string = randomUUID(),
+  options?: { meta?: Record<string, unknown> },
+): Promise<HostValue> {
+  const { SessionId } = await native('dsh-session')
+  const data = await ctx.sessionData.create(SessionId(id), options?.meta)
+  const session = ctx.sessions.prepare(data, { mode: 'create' })
+  ctx.sessions.enter(session)
+  ctx.sessions.announce(session)
+  return session
+}
+
+/** Return the platform-native local shell executor plugin (pwsh on Windows, bash on POSIX). */
+export async function localShellExecutor(): Promise<HostValue> {
+  if (process.platform === 'win32') return (await native('dsh-pwsh-local')).PwshLocalExecutor
+  return (await native('dsh-bash-local')).LocalBashExecutor
+}
+
+/** Return the platform-native sandboxed shell executor plugin (pwsh on Windows, bash on POSIX). */
+export async function sandboxShellExecutor(): Promise<HostValue> {
+  if (process.platform === 'win32') {
+    const mod = await native('dsh-pwsh-sandbox')
+    return mod.SandboxPwshExecutor ?? mod.PwshSandboxExecutor ?? mod.default
+  }
+  return (await native('dsh-bash-sandbox')).SandboxBashExecutor
 }
 
 /** Capture exact package provenance for a failure report instead of guessing versions. */
@@ -78,7 +117,7 @@ export async function temporary(t: TestContext): Promise<string> {
   t.after(async () => {
     assert.equal(dirname(path), parent, 'refusing to remove a directory that left the temp root')
     assert.equal(await realpath(path), path, 'refusing to remove a directory that was replaced by a link')
-    await rm(path, { recursive: true })
+    await rm(path, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
   })
   return path
 }

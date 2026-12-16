@@ -12,7 +12,7 @@
  */
 import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
-import { cp, readdir, readFile, symlink } from 'node:fs/promises'
+import { cp, mkdir, readdir, readFile, symlink } from 'node:fs/promises'
 import { existsSync } from 'node:fs'
 import { dirname, join, relative } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -52,7 +52,12 @@ interface Manifest {
 /** Run a command in a directory and fail with its combined output. */
 async function exec(cwd: string, command: string, args: string[]): Promise<string> {
   try {
-    const { stdout, stderr } = await run(command, args, { cwd, encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 })
+    const { stdout, stderr } = await run(command, args, {
+      cwd,
+      encoding: 'utf8',
+      maxBuffer: 16 * 1024 * 1024,
+      shell: process.platform === 'win32' && command.endsWith('.cmd'),
+    })
     return stdout + stderr
   } catch (error) {
     const failure = error as { stdout?: string; stderr?: string; message: string }
@@ -69,20 +74,21 @@ await test('the packed artifact publishes every export and loads with its declar
     if (!existsSync(source)) continue
     await cp(source, join(work, input), { recursive: true })
   }
-  await symlink(join(repoRoot, 'node_modules'), join(work, 'node_modules'))
+  await symlink(join(repoRoot, 'node_modules'), join(work, 'node_modules'), process.platform === 'win32' ? 'junction' : 'dir')
 
-  await exec(work, 'pnpm', ['pack', '--pack-destination', out])
+  await exec(work, process.platform === 'win32' ? 'pnpm.cmd' : 'pnpm', ['pack', '--pack-destination', out])
   const tarballs = (await readdir(out)).filter(name => name.endsWith('.tgz'))
   assert.equal(tarballs.length, 1, 'one tarball per pack')
   const installed = join(root, 'installed')
-  await exec(root, 'mkdir', ['-p', installed])
+  await mkdir(installed, { recursive: true })
   await exec(root, 'tar', ['-xzf', join(out, tarballs[0] as string), '-C', installed])
   const pkg = join(installed, 'package')
 
   const manifest = JSON.parse(await readFile(join(pkg, 'package.json'), 'utf8')) as Manifest
   assert.equal(manifest.name, '@spectershell/dsh-harness-zcode')
   const packedPatch = join(pkg, 'cordis.patch.yml')
-  const rows = applyEntryPatches([], loadOverlayPatches('zcode-packed', packedPatch))
+  const patched = applyEntryPatches([], loadOverlayPatches('zcode-packed', packedPatch))
+  const rows = Array.isArray(patched) ? patched : patched.data
   assert.equal(rows[0]?.id, '@spectershell/dsh-harness-zcode')
   assert.equal(rows[0]?.name, '@spectershell/dsh-harness-zcode')
   assert.deepEqual(
@@ -146,8 +152,8 @@ await test('the packed artifact publishes every export and loads with its declar
   for (const dependency of declared) {
     const source = join(repoRoot, 'node_modules', dependency)
     assert.ok(existsSync(source), `${dependency} must be installed in the worktree before packing`)
-    await exec(root, 'mkdir', ['-p', join(modules, dirname(dependency))])
-    await symlink(source, join(modules, dependency))
+    await mkdir(join(modules, dirname(dependency)), { recursive: true })
+    await symlink(source, join(modules, dependency), process.platform === 'win32' ? 'junction' : 'dir')
   }
   for (const [subpath, target] of Object.entries(manifest.exports)) {
     const file = typeof target === 'string' ? target : target.default

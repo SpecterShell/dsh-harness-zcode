@@ -8,7 +8,7 @@ import { readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
-import { mount, native, temporary } from '../fixtures/native-host.ts'
+import { mount, mountSessions, createSession, localShellExecutor, native, temporary } from '../fixtures/native-host.ts'
 import type { HostValue } from '../fixtures/native-host.ts'
 
 const { Context } = await native('cordis')
@@ -17,15 +17,14 @@ const { applyEntryPatches } = await native('cordis-plugin-include')
 const { loadOverlayPatches } = await native('dsh-app-boot')
 const { SystemPrompt } = await native('dsh-system-prompt')
 const { ToolsService } = await native('dsh-tools')
-const executor = await native('dsh-tool-executor-native')
-const { SessionStore } = await native('dsh-session')
+const executor = await native('dsh-tool-registry-native')
 const { SessionProjectionRegistry } = await native('dsh-session-projection')
 const { LocalFileSystem } = await native('dsh-fs-local')
 const { LocalSubprocessRuntime } = await native('dsh-subprocess-local')
 const { WorkingDirectoryService } = await native('dsh-working-directory')
 const { TokenMeter } = await native('dsh-token-meter')
 const { SandboxPolicyService } = await native('dsh-sandbox-policy')
-const { LocalBashExecutor } = await native('dsh-bash-local')
+const LocalShellExecutor = await localShellExecutor()
 const LocalSandboxProvider = (await native('dsh-sandbox-local')).default
 const { AgentRegistry } = await native('dsh-agent')
 const AgentPreset = await native('dsh-agent-preset')
@@ -48,7 +47,7 @@ const toolWorkflow = await native('dsh-tool-workflow')
 const toolSubagentControl = await native('dsh-tool-subagent-control')
 const toolSubagent = await native('dsh-tool-subagent')
 const NodePtcRuntime = (await native('dsh-ptc-runtime-node')).default
-const toolExecutorPtc = await native('dsh-tool-executor-ptc')
+const toolRegistryPtc = await native('dsh-tool-registry-ptc')
 
 const hostRow = await import('../../src/host.ts')
 const contextRow = await import('../../src/context/index.ts')
@@ -68,7 +67,7 @@ const DELEGATION_TOOLS = [
   'wait_agent',
   'workflow',
 ]
-const INSPECT_TOOLS = ['cordis_inspect_list', 'cordis_inspect_query']
+const INSPECT_TOOLS = ['cordis_inspect']
 
 interface PresetRow {
   id?: string
@@ -110,7 +109,8 @@ function hostTool(name: string) {
 
 await test('the patch declares the four exact ZCode preset identities and compositions', () => {
   const patchPath = fileURLToPath(new URL('../../cordis.patch.yml', import.meta.url))
-  const rows = applyEntryPatches([], loadOverlayPatches('zcode-test', patchPath))
+  const patched = applyEntryPatches([], loadOverlayPatches('zcode-test', patchPath))
+  const rows = Array.isArray(patched) ? patched : patched.data
   assert.equal(rows[0]?.id, '@spectershell/dsh-harness-zcode')
   assert.equal(rows[0]?.name, '@spectershell/dsh-harness-zcode')
 
@@ -161,9 +161,9 @@ await test('the patch declares the four exact ZCode preset identities and compos
     allow: ['Bash', 'Edit', 'Glob', 'Grep', 'Read', 'Write', 'skill'],
   })
   assert.deepEqual(extended.config.plugins.find((row: HostValue) => row.id === 'surface').config.deny, [
-    'read', 'write', 'edit', 'glob', 'grep', 'bash', 'pwsh',
+    'read', 'write', 'edit', 'apply_patch', 'glob', 'grep', 'bash', 'pwsh',
   ])
-  assert.ok(ptc.config.plugins.some((row: HostValue) => row.id === 'tool-executor-ptc'))
+  assert.ok(ptc.config.plugins.some((row: HostValue) => row.id === 'tool-registry-ptc'))
   assert.ok(creator.config.plugins.some((row: HostValue) => row.id === 'tool-cordis'))
   assert.ok(creator.config.plugins.some((row: HostValue) => row.id === 'tool-plugin-manager'))
   assert.ok(creator.config.plugins.some((row: HostValue) => row.id === 'tool-plugin-market'))
@@ -174,8 +174,7 @@ await test('the patch declares the four exact ZCode preset identities and compos
     'Grep',
     'Read',
     'Write',
-    'cordis_inspect_list',
-    'cordis_inspect_query',
+    'cordis_inspect',
     'plugin_manager',
     'plugin_market',
     'skill',
@@ -183,12 +182,11 @@ await test('the patch declares the four exact ZCode preset identities and compos
 })
 
 await test('the real registry mounts all scopes and enforces their inherited-tool contracts', { timeout: 60_000 }, async t => {
+  const host = new Context()
+  t.after(() => host.fiber.dispose())
   const root = await temporary(t)
   const readable = join(root, 'ptc-visible.txt')
   await writeFile(readable, 'visible through nested ZCode Read\n')
-
-  const host = new Context()
-  t.after(() => host.fiber.dispose())
   const loaderFiber = host.plugin(Loader, { baseUrl: import.meta.url })
   await loaderFiber.await()
   const loader = host.loader
@@ -211,7 +209,7 @@ await test('the real registry mounts all scopes and enforces their inherited-too
     ['@deepseek-ai/dsh-workflow-ptc', 'workflow-ptc'],
     ['@deepseek-ai/dsh-tool-workflow', 'tool-workflow'],
     ['@deepseek-ai/dsh-command-compact', 'command-compact'],
-    ['@deepseek-ai/dsh-tool-executor-ptc', 'tool-executor-ptc'],
+    ['@deepseek-ai/dsh-tool-registry-ptc', 'tool-registry-ptc'],
     ['@deepseek-ai/dsh-tool-cordis', 'tool-cordis'],
     ['@deepseek-ai/dsh-plugin-manager/tools', 'plugin-manager-tools'],
     ['@deepseek-ai/dsh-plugin-market/tools', 'plugin-market-tools'],
@@ -230,23 +228,23 @@ await test('the real registry mounts all scopes and enforces their inherited-too
     ['workflow-ptc', workflowPtc],
     ['tool-workflow', toolWorkflow],
     ['command-compact', commandCompact],
-    ['tool-executor-ptc', toolExecutorPtc],
+    ['tool-registry-ptc', toolRegistryPtc],
     ['tool-cordis', toolCordis],
     ['plugin-manager-tools', pluginManagerTools],
     ['plugin-market-tools', pluginMarketTools],
   ])
   for (const [name, module] of modules) loader.builtins[name] = module
+  await mountSessions(host)
+  await mount(host, SessionProjectionRegistry)
   await loader.create({ name: 'cordis:prompt', config: { includeHarnessIdentity: false } })
   await loader.create({ name: 'cordis:tools' })
   await loader.create({ name: 'cordis:executor' })
 
-  await mount(host, SessionProjectionRegistry)
   await mount(host, AgentRegistry)
-  await mount(host, SessionStore)
   await mount(host, LocalFileSystem, { cwd: root })
   await mount(host, WorkingDirectoryService, { defaultDirectory: root })
   await mount(host, LocalSubprocessRuntime)
-  await mount(host, LocalBashExecutor, { cwd: root, graceMs: 100 })
+  await mount(host, LocalShellExecutor, { cwd: root, graceMs: 100 })
   await mount(host, TokenMeter)
   await mount(host, SandboxPolicyService, { mode: 'danger-full-access', workspaceRoot: root })
   await mount(host, LocalSandboxProvider)
@@ -273,7 +271,8 @@ await test('the real registry mounts all scopes and enforces their inherited-too
   const presets = host.agentPresets
 
   const patchPath = fileURLToPath(new URL('../../cordis.patch.yml', import.meta.url))
-  const rows = applyEntryPatches([], loadOverlayPatches('zcode-test', patchPath))
+  const patched = applyEntryPatches([], loadOverlayPatches('zcode-test', patchPath))
+  const rows = Array.isArray(patched) ? patched : patched.data
   for (const row of rows.filter((candidate: HostValue) => String(candidate.id).startsWith('preset-zcode'))) {
     await loader.create({
       id: row.id,
@@ -302,7 +301,7 @@ await test('the real registry mounts all scopes and enforces their inherited-too
   }
 
   async function createAgent(id: string) {
-    const session = host.sessions.create(id, { meta: { cwd: root } })
+    const session = await createSession(host, id, { meta: { cwd: root } })
     const agent: HostValue = { id: session.id, session, ctx: undefined, options: {} }
     await mount(host, {
       name: `fixture-${id}`,
@@ -319,21 +318,11 @@ await test('the real registry mounts all scopes and enforces their inherited-too
   }
 
   async function visible(agent: HostValue): Promise<string[]> {
-    const toolSet = await host.tools.resolve({
+    const prompt = await host.systemPrompt.assemble({
+      scope: scopeOf(agent.ctx),
       agent,
-      modelSelection: {},
-      signal: new AbortController().signal,
     })
-    try {
-      const prompt = await host.systemPrompt.assemble({
-        scope: scopeOf(agent.ctx),
-        agent,
-        toolSet,
-      })
-      return prompt.tools.map((tool: HostValue) => tool.name).sort()
-    } finally {
-      toolSet.dispose()
-    }
+    return prompt.tools.map((tool: HostValue) => tool.name).sort()
   }
 
   async function call(agent: HostValue, name: string, args: Record<string, unknown>) {
@@ -417,30 +406,20 @@ await test('the real registry mounts all scopes and enforces their inherited-too
   const ptc = await createAgent('zcode-ptc-agent')
   await presets.mount(ptc.ctx, 'zcode-ptc')
   assert.deepEqual(await visible(ptc), ['run_code'], 'PTC exposes one direct program transport')
-  const ptcToolSet = await host.tools.resolve({
+  const result = await host.tools.execute({
+    calls: [{
+      type: 'tool-call',
+      id: 'ptc-read-proof',
+      name: 'run_code',
+      arguments: JSON.stringify({
+        description: 'Read fixture through ZCode tool',
+        code: `const result = await tools.Read({ file_path: ${JSON.stringify(readable)} });\nconsole.log(result.content);`,
+      }),
+    }],
     agent: ptc,
-    modelSelection: {},
     signal: new AbortController().signal,
   })
-  try {
-    const result = await host.tools.execute({
-      calls: [{
-        type: 'tool-call',
-        id: 'ptc-read-proof',
-        name: 'run_code',
-        arguments: JSON.stringify({
-          description: 'Read fixture through ZCode tool',
-          code: `const result = await tools.Read({ file_path: ${JSON.stringify(readable)} });\nreturn result.content;`,
-        }),
-      }],
-      agent: ptc,
-      toolSet: ptcToolSet,
-      signal: new AbortController().signal,
-    })
-    assert.match(JSON.stringify(result), /visible through nested ZCode Read/u)
-  } finally {
-    ptcToolSet.dispose()
-  }
+  assert.match(JSON.stringify(result), /visible through nested ZCode Read/u)
 
   await settingsFiber.update({ searchMode: 'tools', surfaceAllow: 'web_search' })
   host.emit('settings/document-updated', '@spectershell/dsh-harness-zcode', 1)

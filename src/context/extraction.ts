@@ -31,6 +31,7 @@ const EXTRACTION_PROMPT = [
 
 interface SessionLike {
   readonly id: string;
+  readonly header?: { readonly cwd?: string };
   requestHeader(): { config: { provider: string; model: string } } | undefined;
   deriveMessages(): unknown[];
 }
@@ -116,7 +117,7 @@ export function applyMemoryExtraction(
   config: MemoryExtractionConfig = {},
 ): void {
   const failedTurns = new WeakMap<AgentLike, Set<number>>();
-  const events = ctx.root ?? ctx;
+  const events = ctx;
 
   events.on("agent/error", ({ agent, turn }) => {
     let turns = failedTurns.get(agent);
@@ -176,9 +177,13 @@ export async function extractTurnMemory(
     | undefined;
   if (!policyService) throw new Error("Memory extraction requires sandbox policy enforcement");
   const policy = policyService.resolve({ session: agent.session });
+  const memoryWorkspaceRoot = agent.session.header?.cwd ?? policy.workspaceRoot;
+  const memoryPolicy = memoryWorkspaceRoot === policy.workspaceRoot
+    ? policy
+    : { ...policy, workspaceRoot: memoryWorkspaceRoot };
   const memory = await resolveProjectMemory(
     ctx.fs,
-    policy.workspaceRoot,
+    memoryWorkspaceRoot,
     settings.workspaceMemoryRoot,
     signal,
   );
@@ -212,11 +217,11 @@ export async function extractTurnMemory(
     mergedFacts,
     factsIntent,
     signal,
-    policy,
+    memoryPolicy,
   );
   if (mergedIndex !== normalizeIndex(existingIndex)) {
     const indexIntent = await ctx.waterfall("fs/write-intent", target, agent, () => undefined);
-    await ctx.fs.writeText(target, mergedIndex, indexIntent, signal, policy);
+    await ctx.fs.writeText(target, mergedIndex, indexIntent, signal, memoryPolicy);
   }
   return "written";
 }

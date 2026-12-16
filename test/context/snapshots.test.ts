@@ -5,7 +5,9 @@
  */
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { Session, SessionId } from '@deepseek-ai/dsh-session'
+import { SessionId, checkSessionLog } from '@deepseek-ai/dsh-session'
+import { Session } from '@deepseek-ai/dsh-session-store'
+import { native, mountSessions } from '../fixtures/native-host.ts'
 import { assembleSections, snapshotOf, snapshotSections } from '../../src/context/prompt.ts'
 import {
   clearPromptSnapshot,
@@ -23,10 +25,21 @@ function section(name: string, order: number, text: string): PromptSection {
   return { name, text, order, cacheHint: 'stable' }
 }
 
+const { Context } = await native('cordis')
+const { ArraySessionData } = await native('dsh-session-data')
+const sharedHost = new Context()
+await mountSessions(sharedHost)
+
 /** An independent host session that accepts plugin records without store lifecycle setup. */
-function fakeSession() {
+function fakeSession(events: readonly unknown[] = []) {
   nextSession += 1
-  return Session.create(SessionId(`snapshot-test-${nextSession}`))
+  const sid = SessionId(`snapshot-test-${nextSession}`)
+  const hasEvents = events.length > 0
+  const data = new ArraySessionData(
+    checkSessionLog(sid, undefined, hasEvents ? (events as any) : undefined, undefined, 'snapshot'),
+    sharedHost.sessionData,
+  )
+  return Session.fromData(data, { mode: hasEvents ? 'restore' : 'create' })
 }
 
 test('a complete persona replaces every assembled section', () => {
@@ -99,11 +112,7 @@ test('snapshot persistence uses an ignorable namespaced plugin record', () => {
 test('a host session can replay the namespaced snapshot record', () => {
   const original = fakeSession()
   const stored = persistPromptSnapshot(original, snapshotOf([section('persona', 100, 'kept')]))
-  nextSession += 1
-  const replayed = Session.create(
-    SessionId(`snapshot-test-${nextSession}`),
-    original.snapshotEvents(),
-  )
+  const replayed = fakeSession(original.snapshotEvents())
   assert.deepEqual(replayPromptSnapshot(replayed), stored)
 })
 

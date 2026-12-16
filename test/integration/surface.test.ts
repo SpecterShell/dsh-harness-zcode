@@ -12,14 +12,16 @@
  */
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { native, mount } from '../fixtures/native-host.ts'
+import { native, mount, mountSessions } from '../fixtures/native-host.ts'
 import type { HostValue } from '../fixtures/native-host.ts'
 import { parseToolNames } from '../../src/config.ts'
 import * as surface from '../../src/surface.ts'
 
 const { Context } = await native('cordis')
+const { SessionProjectionRegistry } = await native('dsh-session-projection')
 const { SystemPrompt } = await native('dsh-system-prompt')
 const { ToolsService } = await native('dsh-tools')
+const nativeRegistry = await native('dsh-tool-registry-native')
 const { createScope, scopeOf, bindScopeParent, scopeParentOf } = await native('dsh-scope')
 
 /** A direct registry definition that returns its own value and renders it. */
@@ -42,8 +44,11 @@ const HOST_TOOLS = ['bash', 'edit', 'glob', 'grep', 'read', 'web_search', 'write
 async function compose(t: HostValue) {
   const host = new Context()
   t.after(() => host.fiber.dispose())
+  await mountSessions(host)
+  await mount(host, SessionProjectionRegistry)
   await mount(host, SystemPrompt)
   await mount(host, ToolsService)
+  await mount(host, nativeRegistry.default ?? nativeRegistry)
   for (const name of HOST_TOOLS) host.tools.register(definition(name))
   let allowText = ''
   await mount(host, {
@@ -55,7 +60,7 @@ async function compose(t: HostValue) {
   return {
     host,
     setAllow: (text: string) => { allowText = text },
-    names: (scope?: object) => host.tools.schemas(scope).map((tool: HostValue) => tool.name).sort(),
+    names: (scope?: object) => host.tools.getAll(scope).map((tool: HostValue) => tool.name).sort(),
   }
 }
 

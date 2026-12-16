@@ -20,7 +20,12 @@ export interface HostContext {
  * Every field is volatile so the client settings form can update behavior
  * without remounting the Host entry or active preset scopes.
  */
-export const Config = z.object({
+export interface ZcodeConfigSchema {
+  (data?: unknown, options?: unknown): ZcodeVolatileConfig
+  toJSON(): unknown
+}
+
+export const Config: ZcodeConfigSchema = z.object({
   searchMode: z.union([z.const('bash'), z.const('tools')]).default(defaults.searchMode)
     .description('Use embedded Bash search or expose Glob and Grep fallback tools.')
     .volatile(),
@@ -54,7 +59,7 @@ export const Config = z.object({
   workspaceMemoryRoot: z.string().default(defaults.workspaceMemoryRoot)
     .description('Workspace-relative root for ZCode memory files.')
     .volatile(),
-})
+}) as unknown as ZcodeConfigSchema
 
 /**
  * Provide the live settings service backed by the resolved volatile config.

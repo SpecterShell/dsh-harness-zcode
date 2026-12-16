@@ -89,6 +89,7 @@ interface ContextPlugin {
       name: string;
       order: number;
       text: string;
+      required?: boolean;
       interpolate?: boolean;
     }): () => void;
   };
@@ -96,8 +97,19 @@ interface ContextPlugin {
   get(name: "sandboxPolicy"): {
     resolve(request: { session: unknown }): { workspaceRoot: string };
   } | undefined;
+  get(name: "shell"): {
+    readonly program?: { readonly dialect: "bash" | "pwsh"; readonly executable: string };
+  } | undefined;
   effect(callback: () => () => void, label?: string): void;
   provide(name: "compaction", service: unknown): void;
+  on(
+    event: "system-prompt/assemble",
+    listener: (
+      assembly: { contexts: Array<{ name: string }> },
+      context: unknown,
+      next: () => Promise<{ contexts: Array<{ name: string }> }>,
+    ) => Promise<{ contexts: Array<{ name: string }> }>,
+  ): void;
   on(
     event: "agent/pre-step",
     listener: (
@@ -124,7 +136,10 @@ interface ContextPlugin {
 
 export interface Config {
   readonly completePersona?: boolean;
+  readonly suppressHarnessContext?: boolean;
 }
+
+const HARNESS_DEV_CONTEXTS = new Set(["harness:source", "app:web-surface"]);
 
 /**
  * Installs prompt sections, maintenance services, and pre-step workspace context mounting.
@@ -137,28 +152,53 @@ export interface Config {
  * @param config - Persona configuration.
  */
 export function apply(ctx: ContextPlugin, config: Config = {}): void {
+  const completePersona = config.completePersona ?? true;
+  const suppressHarnessContext = config.suppressHarnessContext ?? completePersona;
   ctx.effect(
     () => {
       const section = {
         order: ctx.systemPrompt.getSectionOrder("DEPLOYMENT_PERSONA_PREFIX"),
         text: PERSONA,
         interpolate: false,
-        ...(config.completePersona ? { complete: true as const } : {}),
+        ...(completePersona ? { complete: true as const } : {}),
       };
-      return ctx.systemPrompt.section({ name: "zcode:persona", ...section });
+      return ctx.systemPrompt.section({ name: "deployment:persona-prefix", ...section });
     },
     "zcode.persona",
   );
+  if (suppressHarnessContext) {
+    ctx.on("system-prompt/assemble", async (_assembly, _context, next) => {
+      const result = await next();
+      result.contexts = result.contexts.filter((entry) => !HARNESS_DEV_CONTEXTS.has(entry.name));
+      return result;
+    });
+  }
   ctx.effect(
     () =>
       ctx.systemPrompt.context({
         name: "zcode:dynamic-behavior",
         order: 300,
         text: DYNAMIC_BEHAVIOR,
+        required: true,
         interpolate: false,
       }),
     "zcode.dynamic-behavior",
   );
+  const shell = ctx.get("shell");
+  if (shell !== undefined) {
+    const shellName = shell.program?.dialect === "pwsh" ? "powershell" : "bash";
+    ctx.effect(
+      () =>
+        ctx.systemPrompt.context({
+          name: "zcode:shell-environment",
+          order: 350,
+          text: `Shell: ${shellName}.`,
+          required: true,
+          interpolate: false,
+        }),
+      "zcode.shell-environment",
+    );
+  }
 
   applyCompaction(ctx as never, {
     settings: () => {
@@ -341,9 +381,10 @@ async function mountedMemoryText(
  */
 function workspaceRootFor(ctx: ContextPlugin, agent: unknown): string {
   const policy = ctx.get("sandboxPolicy");
-  const session = (agent as { session?: unknown }).session;
+  const session = (agent as { session?: { header?: { cwd?: string } } }).session;
   if (!policy || !session) throw new Error("Project memory requires sandbox policy enforcement");
-  return policy.resolve({ session }).workspaceRoot;
+  const resolved = policy.resolve({ session }).workspaceRoot;
+  return session.header?.cwd ?? resolved;
 }
 
 /**

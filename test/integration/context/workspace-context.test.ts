@@ -12,13 +12,12 @@ import { mkdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import test from 'node:test'
 import type { TestContext } from 'node:test'
-import { native, mount, temporary } from '../../fixtures/native-host.ts'
+import { native, mount, mountSessions, createSession, temporary } from '../../fixtures/native-host.ts'
 import type { HostValue } from '../../fixtures/native-host.ts'
 import { createFakeModel } from '../../fixtures/fake-model.ts'
 import * as context from '../../../src/context/index.ts'
 
 const { Context } = await native('cordis')
-const { SessionStore } = await native('dsh-session')
 const { LlmRuntime } = await native('dsh-llm')
 const { TokenMeter } = await native('dsh-token-meter')
 const { SystemPrompt } = await native('dsh-system-prompt')
@@ -31,8 +30,8 @@ const SandboxPolicyService = sandbox.default ?? sandbox.SandboxPolicyService
 async function setup(t: TestContext, settings?: HostValue) {
   const host = new Context() as HostValue
   t.after(() => host.fiber.dispose())
+  await mountSessions(host)
   await mount(host, SessionProjectionRegistry)
-  await mount(host, SessionStore)
   await mount(host, LlmRuntime)
   await mount(host, TokenMeter)
   await mount(host, SystemPrompt)
@@ -46,7 +45,7 @@ async function setup(t: TestContext, settings?: HostValue) {
 
   const workspace = await temporary(t)
   const outside = await temporary(t)
-  const session = host.sessions.create(undefined, { meta: { cwd: workspace } })
+  const session = await createSession(host, undefined, { meta: { cwd: workspace } })
   session.append('request/header', {
     header: { config: { provider: 'fake', model: 'fake' } },
     reason: 'initial',

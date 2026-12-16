@@ -65,21 +65,18 @@ interface FsLike {
 }
 
 interface CompactionContext {
-  root: {
-    get(name: string): unknown;
-    provide(name: string, service: unknown): () => void;
-    waterfall(
-      carrier: object,
-      event: "tools/pre-execute",
-      exec: unknown,
-      fallback: () => Promise<{ kind: "allow" }>,
-    ): Promise<
-      | { kind: "allow" }
-      | { kind: "deny"; reason: string }
-      | { kind: "cancel" }
-      | { kind: "ask"; reason?: string }
-    >;
-  };
+  get(name: string): unknown;
+  waterfall(
+    carrier: object,
+    event: "tools/pre-execute",
+    exec: unknown,
+    fallback: () => Promise<{ kind: "allow" }>,
+  ): Promise<
+    | { kind: "allow" }
+    | { kind: "deny"; reason: string }
+    | { kind: "cancel" }
+    | { kind: "ask"; reason?: string }
+  >;
   fs: FsLike;
   llm: {
     stream(options: {
@@ -467,15 +464,20 @@ async function authorizedToolRead(
   requestedPath: string,
   signal: AbortSignal,
 ): Promise<string | undefined> {
-  const tools = ctx.root.get("tools") as {
-    executable(name: string, scope?: unknown): {
+  const tools = ctx.get("tools") as {
+    get(name: string, scope?: unknown): {
+      readonly name: string;
+      readonly parameters: unknown;
+      execute(args: unknown, exec: unknown): Promise<unknown>;
+    } | undefined;
+    executable?(name: string, scope?: unknown): {
       readonly name: string;
       readonly parameters: unknown;
       execute(args: unknown, exec: unknown): Promise<unknown>;
     } | undefined;
     checkGuards(exec: unknown): unknown;
   } | undefined;
-  const definition = tools?.executable("Read", agent);
+  const definition = tools?.executable ? tools.executable("Read", agent) : tools?.get("Read", agent);
   if (tools === undefined || definition === undefined || !isZCodeReadDefinition(definition)) {
     return undefined;
   }
@@ -497,7 +499,7 @@ async function authorizedToolRead(
         deferContext() {},
         concludeTurn() {},
       };
-      const gate = await ctx.root.waterfall(
+      const gate = await ctx.waterfall(
         scopeTarget(tools, agent),
         "tools/pre-execute",
         exec,
