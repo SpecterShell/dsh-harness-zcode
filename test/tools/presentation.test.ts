@@ -553,3 +553,31 @@ await test('a failed call persists no card metadata and renders the same error t
   }
   assert.equal(await readFile(existing, 'utf8'), 'alpha\n', 'failed mutations changed nothing')
 })
+
+await test('Grep preserves Unicode curly quotes and fails on invalid regex patterns', async t => {
+  const scope = await compose(t, { searchMode: 'tools' })
+  const file = join(scope.workspace, 'quotes.txt')
+  await writeFile(file, 'O\u2019Brien said hello\nplain line\n', 'utf8')
+
+  const found = await scope.call('Grep', { pattern: 'O\u2019Brien', output_mode: 'content' })
+  assert.equal(found.isError, false, found.content[0]?.text)
+  assert.equal(found.value.numMatches, 1)
+  assert.match((found.content[0] as any).text, /O\u2019Brien/u)
+
+  const invalid = await scope.call('Grep', { pattern: '[unclosed', output_mode: 'content' })
+  assert.equal(invalid.isError, true, 'invalid regex must fail rather than return empty matches')
+})
+
+await test('Edit diff preserves trailing-newline-only changes', async t => {
+  const scope = await compose(t)
+  const file = join(scope.workspace, 'eof.txt')
+  await writeFile(file, 'abc', 'utf8')
+  await scope.call('Read', { file_path: file })
+
+  const edited = await scope.call('Edit', { file_path: file, old_string: 'abc', new_string: 'abc\n' })
+  assert.equal(edited.isError, false)
+  assert.equal(edited.meta.diffs.length, 1)
+  assert.notEqual(edited.meta.diffs[0].oldText, edited.meta.diffs[0].newText, 'trailing-newline edit must keep distinct oldText/newText')
+  assert.equal(edited.meta.diffs[0].oldText, 'abc')
+  assert.equal(edited.meta.diffs[0].newText, 'abc\n')
+})

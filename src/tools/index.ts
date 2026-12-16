@@ -295,10 +295,14 @@ function shellQuote(value: string): string {
 /**
  * Quotes one value as a literal PowerShell single-quoted string.
  *
+ * PowerShell treats Unicode curly single quotes (U+2018–U+201B) as string
+ * delimiters in addition to ASCII `'`, so every single-quote character must
+ * be doubled to prevent argument breakout.
+ *
  * @param value Untrusted argument that must not be expanded by PowerShell.
  */
 function pwshQuote(value: string): string {
-  return `'${value.replaceAll("'", "''")}'`;
+  return `'${value.replace(/['\u2018-\u201B]/gu, "$&$&")}'`;
 }
 
 /**
@@ -313,11 +317,21 @@ function isPwshShell(shell: ShellService): boolean {
 /**
  * Builds a shell command from literal argv values without shell expansion.
  *
+ * On PowerShell, resolves the program explicitly so a missing executable or
+ * launch failure exits non-zero (127/2) instead of leaving `$LASTEXITCODE`
+ * unset and looking like an empty search result.
+ *
  * @param argv Arguments to quote and join.
  * @param pwsh Whether to format for PowerShell instead of POSIX bash.
  */
 function shellCommand(argv: readonly string[], pwsh = false): string {
-  if (pwsh) return `& ${argv.map(pwshQuote).join(" ")}; exit $LASTEXITCODE`;
+  if (pwsh) {
+    const [program, ...rest] = argv;
+    const quotedProgram = pwshQuote(program ?? "");
+    const quotedArgs = rest.map(pwshQuote).join(" ");
+    const invoke = quotedArgs.length > 0 ? `& $__zcode_cmd ${quotedArgs}` : "& $__zcode_cmd";
+    return `$__zcode_cmd = Get-Command ${quotedProgram} -CommandType Application -ErrorAction SilentlyContinue; if (-not $__zcode_cmd) { Write-Error ('Command not found: ' + ${quotedProgram}); exit 127 }; $global:LASTEXITCODE = 2; ${invoke}; if ($null -eq $global:LASTEXITCODE) { exit 2 }; exit $global:LASTEXITCODE`;
+  }
   return argv.map(shellQuote).join(" ");
 }
 
@@ -747,15 +761,16 @@ function buildPwshScript(command: string, includeSearchPrelude: boolean): string
   const prelude = includeSearchPrelude ? embeddedPwshSearchPrelude() : "";
   // ConstrainedLanguage-safe wrapper (no .NET static calls like [Console] or [scriptblock])
   // so it works inside dsh-pwsh-sandbox read-only / workspace-write sandboxes.
+  // Check `$?` first so a succeeding final cmdlet does not inherit an earlier
+  // native program's non-zero `$LASTEXITCODE`, matching Bash's exit semantics.
   return `${prelude}
 $global:LASTEXITCODE = 0
 $__zcode_rc = 0
 try {
 ${command}
-  if ($LASTEXITCODE) {
-    $__zcode_rc = $LASTEXITCODE
-  } elseif (-not $?) {
-    $__zcode_rc = 1
+  $__zcode_ok = $?
+  if (-not $__zcode_ok) {
+    $__zcode_rc = if ($global:LASTEXITCODE) { $global:LASTEXITCODE } else { 1 }
   }
 } catch {
   $__zcode_rc = 1
@@ -787,12 +802,16 @@ grep() {
 }
 
 function embeddedPwshSearchPrelude(): string {
+  // On Windows PowerShell, expose `grep` backed by `rg` and fail explicitly if
+  // `rg` is missing rather than forwarding incompatible flags to Select-String.
   return `
 function grep {
-  if (Get-Command rg -ErrorAction SilentlyContinue) {
-    & rg @args
+  $__zcode_rg = Get-Command rg -CommandType Application -ErrorAction SilentlyContinue
+  if ($__zcode_rg) {
+    & $__zcode_rg @args
   } else {
-    Select-String @args
+    Write-Error 'ripgrep (rg) is required for grep on Windows'
+    $global:LASTEXITCODE = 127
   }
 }`;
 }
@@ -991,10 +1010,14 @@ function registerSearchTools(ctx: Context, touches: ZCodeFileTouches): void {
   const sync = (): void => {
     const enabled = searchMode(ctx) === "tools";
     if (enabled && disposeTools.length === 0) {
-      disposeTools = [
-        ctx.tools.register(globDefinition),
-        ctx.tools.register(grepDefinition),
-      ];
+      const disposeGlob = ctx.tools.register(globDefinition);
+      try {
+        const disposeGrep = ctx.tools.register(grepDefinition);
+        disposeTools = [disposeGlob, disposeGrep];
+      } catch (error) {
+        disposeGlob();
+        throw error;
+      }
     } else if (!enabled && disposeTools.length > 0) {
       const current = disposeTools;
       disposeTools = [];

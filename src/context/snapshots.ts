@@ -26,19 +26,87 @@ interface SnapshotEvent {
 }
 
 interface SnapshotSession {
+  readonly seq?: number;
+  eventAt?(seq: number): SnapshotEvent | undefined;
   ownEvents?(): Iterable<SnapshotEvent>;
   snapshotEvents?(): Iterable<SnapshotEvent>;
 }
 
-const snapshots = new WeakMap<object, PromptSnapshot>();
+interface SnapshotCacheEntry {
+  seq: number;
+  hasEvent: boolean;
+  snapshot: PromptSnapshot | undefined;
+  incremental: boolean;
+}
 
 /**
- * Checks replayed events before consulting the in-memory snapshots.
+ * Per-session cache keyed strictly by `sessionOf(scope)` so clearing via either
+ * the session or an agent immediately invalidates every handle sharing it.
+ */
+const cache = new WeakMap<object, SnapshotCacheEntry>();
+
+function applyRecord(
+  current: { hasEvent: boolean; snapshot: PromptSnapshot | undefined },
+  event: SnapshotEvent | undefined,
+): void {
+  if (!event) return;
+  const data = promptSnapshotRecordOf(event);
+  if (!data) return;
+  current.hasEvent = true;
+  if (data.cleared) current.snapshot = undefined;
+  else if (data.snapshot) current.snapshot = data.snapshot;
+}
+
+function scanSnapshotState(session: object & SnapshotSession): { hasEvent: boolean; snapshot: PromptSnapshot | undefined } {
+  const hasSeq = typeof session.seq === "number" && typeof session.eventAt === "function";
+  const existing = cache.get(session);
+  if (hasSeq && existing?.incremental) {
+    if (session.seq === existing.seq) {
+      return { hasEvent: existing.hasEvent, snapshot: existing.snapshot };
+    }
+    if (session.seq > existing.seq) {
+      const next = { hasEvent: existing.hasEvent, snapshot: existing.snapshot };
+      for (let index = existing.seq; index < session.seq; index += 1) {
+        applyRecord(next, session.eventAt!(index));
+      }
+      existing.seq = session.seq;
+      existing.hasEvent = next.hasEvent;
+      existing.snapshot = next.snapshot;
+      return next;
+    }
+  }
+
+  const events = session.snapshotEvents?.() ?? session.ownEvents?.();
+  if (!events) {
+    return existing ? { hasEvent: existing.hasEvent, snapshot: existing.snapshot } : { hasEvent: false, snapshot: undefined };
+  }
+  const state = { hasEvent: false, snapshot: undefined as PromptSnapshot | undefined };
+  for (const event of events) {
+    applyRecord(state, event);
+  }
+  if (hasSeq) {
+    cache.set(session, {
+      seq: session.seq!,
+      hasEvent: state.hasEvent,
+      snapshot: state.snapshot,
+      incremental: true,
+    });
+  }
+  return state;
+}
+
+/**
+ * Checks replayed events (incrementally cached by session seq) before consulting
+ * the in-memory fallback for eventless test sessions. An explicit clear event
+ * never falls back to stale memory.
  * @param scope - Session or agent carrying a session.
  */
 export function getPromptSnapshot(scope: object): PromptSnapshot | undefined {
   const session = sessionOf(scope);
-  return replayPromptSnapshot(session) ?? snapshots.get(scope) ?? snapshots.get(session);
+  const state = scanSnapshotState(session);
+  if (state.hasEvent) return state.snapshot;
+  const cached = cache.get(session);
+  return cached?.snapshot;
 }
 
 /**
@@ -48,32 +116,40 @@ export function getPromptSnapshot(scope: object): PromptSnapshot | undefined {
  */
 export function persistPromptSnapshot(scope: object, snapshot: PromptSnapshot): PromptSnapshot {
   const session = sessionOf(scope);
-  const existing = replayPromptSnapshot(session);
+  const existing = getPromptSnapshot(session);
   if (
     existing &&
     existing.model?.provider === snapshot.model?.provider &&
     existing.model?.model === snapshot.model?.model
   ) {
-    snapshots.set(scope, existing);
-    snapshots.set(session, existing);
     return existing;
   }
   appendPluginRecord(session as unknown as Session, PROMPT_SNAPSHOT_EVENT, { snapshot });
-  snapshots.set(scope, snapshot);
-  snapshots.set(session, snapshot);
+  const hasSeq = typeof session.seq === "number" && typeof session.eventAt === "function";
+  cache.set(session, {
+    seq: hasSeq ? session.seq! : 0,
+    hasEvent: true,
+    snapshot,
+    incremental: hasSeq,
+  });
   return snapshot;
 }
 
 /**
- * Records a clear event when supported and evicts both cache keys.
+ * Records a clear event when supported and invalidates the session cache.
  * @param scope - Session or agent whose snapshot should be cleared.
  */
 export function clearPromptSnapshot(scope: object): boolean {
   const session = sessionOf(scope);
-  const existed = getPromptSnapshot(scope) !== undefined;
+  const existed = getPromptSnapshot(session) !== undefined;
   appendPluginRecord(session as unknown as Session, PROMPT_SNAPSHOT_EVENT, { cleared: true });
-  snapshots.delete(scope);
-  snapshots.delete(session);
+  const hasSeq = typeof session.seq === "number" && typeof session.eventAt === "function";
+  cache.set(session, {
+    seq: hasSeq ? session.seq! : 0,
+    hasEvent: true,
+    snapshot: undefined,
+    incremental: hasSeq,
+  });
   return existed;
 }
 
@@ -93,17 +169,10 @@ export function copyPromptSnapshot(parent: object, child: object): PromptSnapsho
  * @param session - Event source, optionally providing an inherited snapshot stream.
  */
 export function replayPromptSnapshot(session: object): PromptSnapshot | undefined {
-  const source = session as SnapshotSession;
+  const source = sessionOf(session);
   const events = source.snapshotEvents?.() ?? source.ownEvents?.();
   if (!events) return undefined;
-  let snapshot: PromptSnapshot | undefined;
-  for (const event of events) {
-    const data = promptSnapshotRecordOf(event);
-    if (!data) continue;
-    if (data.cleared) snapshot = undefined;
-    else if (data.snapshot) snapshot = data.snapshot;
-  }
-  return snapshot;
+  return scanSnapshotState(source).snapshot;
 }
 
 function promptSnapshotRecordOf(event: SnapshotEvent): PromptSnapshotRecord | undefined {
@@ -125,9 +194,14 @@ function isPromptSnapshot(value: unknown): value is PromptSnapshot {
   if (typeof snapshot.snapshotFingerprint !== "string" || !Array.isArray(snapshot.sections)) {
     return false;
   }
+  const model = snapshot.model;
   if (
-    snapshot.model !== undefined &&
-    (typeof snapshot.model.provider !== "string" || typeof snapshot.model.model !== "string")
+    model !== undefined &&
+    (model === null ||
+      typeof model !== "object" ||
+      Array.isArray(model) ||
+      typeof model.provider !== "string" ||
+      typeof model.model !== "string")
   ) {
     return false;
   }

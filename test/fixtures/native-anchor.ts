@@ -49,8 +49,13 @@ function findInstalledHostAnchor(): string | undefined {
     for (const executable of candidates) {
       try {
         const shim = readFileSync(executable, 'utf8')
-        const pnpmTarget = /cmd-shim-target=(\S+)\/lib\/bin\.js/.exec(shim)?.[1]
-        if (pnpmTarget !== undefined) return join(pnpmTarget, 'package.json')
+        const pnpmTarget = /cmd-shim-target=(?:"([^"]+)"|'([^']+)'|([^\r\n]+?))[\\/]lib[\\/]bin\.js/.exec(shim)
+        const pnpmRoot = pnpmTarget?.[1] ?? pnpmTarget?.[2] ?? pnpmTarget?.[3]
+        if (pnpmRoot !== undefined) {
+          const manifest = resolve(dirname(executable), pnpmRoot, 'package.json')
+          const parsed = JSON.parse(readFileSync(manifest, 'utf8')) as { name?: unknown }
+          if (parsed.name === '@deepseek-ai/dsh') return manifest
+        }
         const winTarget = /node_modules[\\/]+@deepseek-ai[\\/]+dsh[\\/]+lib[\\/]+bin\.js/.exec(shim)?.[0]
         if (winTarget !== undefined) {
           const manifest = resolve(dirname(executable), dirname(dirname(winTarget)), 'package.json')
@@ -60,15 +65,19 @@ function findInstalledHostAnchor(): string | undefined {
       } catch {
         // Not a readable shim; fall through to directory walk.
       }
-      for (let directory = dirname(realpathSync(executable)); ; directory = dirname(directory)) {
-        const manifest = join(directory, 'package.json')
-        try {
-          const parsed = JSON.parse(readFileSync(manifest, 'utf8')) as { name?: unknown }
-          if (parsed.name === '@deepseek-ai/dsh') return manifest
-        } catch {
-          // Not this directory's manifest; keep walking toward the install root.
+      try {
+        for (let directory = dirname(realpathSync(executable)); ; directory = dirname(directory)) {
+          const manifest = join(directory, 'package.json')
+          try {
+            const parsed = JSON.parse(readFileSync(manifest, 'utf8')) as { name?: unknown }
+            if (parsed.name === '@deepseek-ai/dsh') return manifest
+          } catch {
+            // Not this directory's manifest; keep walking toward the install root.
+          }
+          if (dirname(directory) === directory) break
         }
-        if (dirname(directory) === directory) break
+      } catch {
+        // Candidate could not be resolved; try the next candidate from PATH.
       }
     }
     return undefined

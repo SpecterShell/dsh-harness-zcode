@@ -152,3 +152,58 @@ await test('a preset switch re-links the same Agent scope and the mask follows i
   assert.deepEqual(names(undefined), HOST_TOOLS, 'preset disposal leaves the deployment tools in place')
   assert.deepEqual(names(agentKey), [...HOST_TOOLS, 'plain_tool'].sort(), 'the Agent scope keeps inheriting from its current parent')
 })
+
+await test('surface preserves previous restriction on restrict() error and warns on run_code in deny', () => {
+  let activeDeny: readonly string[] | undefined
+  let disposedCount = 0
+  let failNext = false
+  const warnings: string[] = []
+  let onChange: (() => void) | undefined
+  const known = new Set(['read', 'write'])
+  surface.apply({
+    logger: { warn(msg: string) { warnings.push(msg) } },
+    get() { return undefined },
+    on(event: string, listener: () => void) {
+      if (event === 'tools/change') onChange = listener
+    },
+    tools: {
+      names: () => ({ restrictable: known, known }),
+      restrict({ deny }: { deny: readonly string[] }) {
+        if (failNext) throw new Error('restrict failure')
+        activeDeny = deny
+        return () => { disposedCount += 1 }
+      },
+    },
+  }, {})
+  assert.deepEqual(activeDeny, ['read', 'write'])
+  known.add('bash')
+  failNext = true
+  assert.throws(() => onChange?.(), /restrict failure/)
+  assert.equal(disposedCount, 0)
+  assert.deepEqual(activeDeny, ['read', 'write'])
+
+  failNext = false
+  onChange?.()
+  assert.equal(disposedCount, 1)
+  assert.deepEqual(activeDeny, ['bash', 'read', 'write'])
+
+  let denyOnlyResult: readonly string[] | undefined
+  let changeHooked = false
+  surface.apply({
+    logger: { warn(msg: string) { warnings.push(msg) } },
+    get() { return undefined },
+    on(event: string) {
+      if (event === 'tools/change') changeHooked = true
+    },
+    tools: {
+      names: () => ({ restrictable: new Set(), known: new Set() }),
+      restrict({ deny }: { deny: readonly string[] }) {
+        denyOnlyResult = deny
+        return () => {}
+      },
+    },
+  }, { deny: ['read', 'run_code'] })
+  assert.deepEqual(denyOnlyResult, ['read'])
+  assert.equal(changeHooked, false)
+  assert.ok(warnings.some(msg => msg.includes('run_code')))
+})

@@ -71,9 +71,9 @@ async function fire(host: HostValue, event: string, payload: unknown) {
 
 test('a split-cwd sibling receives the index and the link resolves to the fact', { timeout: 60_000 }, async (t) => {
   const { host, workspace } = await setup(t)
-  // Both sessions are created at one fixed sandbox workspace root. Their
-  // effective cwd then moves independently through the real working-directory
-  // service, which is what separates the root from the cwd.
+  // Both sessions share one host-authorized sandbox workspace root (`repo`)
+  // while their mutable working directories move independently to `packages/a`
+  // and `packages/b`.
   const repo = join(workspace, 'repo')
   const authorCwd = join(repo, 'packages/a')
   const siblingCwd = join(repo, 'packages/b')
@@ -81,6 +81,11 @@ test('a split-cwd sibling receives the index and the link resolves to the fact',
   await mkdir(siblingCwd, { recursive: true })
   await writeFile(join(authorCwd, 'AGENTS.md'), 'workspace rule\n', 'utf8')
   await mkdir(join(repo, '.zcode/memory'), { recursive: true })
+
+  // In DSH 0.3.x, SandboxPolicyService.resolve() follows workingDirectory.get(session);
+  // pin the policy root to `repo` here to model a fixed repo-wide sandbox policy.
+  const origResolve = host.sandboxPolicy.resolve.bind(host.sandboxPolicy)
+  host.sandboxPolicy.resolve = (req: HostValue) => ({ ...origResolve(req), workspaceRoot: repo })
 
   const authorSession = await createSession(host, undefined, { meta: { cwd: repo } })
   authorSession.append('request/header', {

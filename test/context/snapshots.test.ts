@@ -6,7 +6,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { SessionId, checkSessionLog } from '@deepseek-ai/dsh-session'
-import { Session } from '@deepseek-ai/dsh-session-store'
+import { Session, appendPluginRecord } from '@deepseek-ai/dsh-session-store'
 import { native, mountSessions } from '../fixtures/native-host.ts'
 import { assembleSections, snapshotOf, snapshotSections } from '../../src/context/prompt.ts'
 import {
@@ -149,4 +149,51 @@ test('a successful compaction clears the snapshot and a fork copies it', () => {
   assert.equal(getPromptSnapshot(parent), undefined)
   assert.deepEqual(getPromptSnapshot(child), stored, 'the child keeps its own copy')
   assert.equal(getPromptSnapshot({ snapshotEvents: () => parent.snapshotEvents() }), undefined)
+})
+
+test('clearing a snapshot via session immediately invalidates agent reads', () => {
+  const session = fakeSession()
+  const agent = { session }
+  const stored = persistPromptSnapshot(agent, snapshotOf([section('persona', 100, 'live')]))
+  assert.deepEqual(getPromptSnapshot(agent), stored)
+  assert.deepEqual(getPromptSnapshot(session), stored)
+
+  assert.equal(clearPromptSnapshot(session), true)
+  assert.equal(getPromptSnapshot(session), undefined)
+  assert.equal(getPromptSnapshot(agent), undefined, 'agent must not read stale snapshot after session clear')
+})
+
+test('malformed snapshot records with model: null are ignored instead of throwing', () => {
+  const corrupted = {
+    snapshotEvents: () => [
+      {
+        type: PROMPT_SNAPSHOT_EVENT,
+        data: { snapshot: { snapshotFingerprint: 'bad', sections: [], model: null } },
+      },
+    ],
+  }
+  assert.doesNotThrow(() => replayPromptSnapshot(corrupted))
+  assert.equal(replayPromptSnapshot(corrupted), undefined)
+})
+
+test('incremental seq cache avoids full event replay when session seq is unchanged', () => {
+  const session = fakeSession()
+  let fullScans = 0
+  const originalSnapshotEvents = session.snapshotEvents.bind(session)
+  session.snapshotEvents = ((...args: Parameters<typeof originalSnapshotEvents>) => {
+    fullScans += 1
+    return originalSnapshotEvents(...args)
+  }) as typeof session.snapshotEvents
+
+  const snapA = snapshotOf([section('persona', 100, 'a')], { provider: 'p', model: 'm1' })
+  persistPromptSnapshot(session, snapA)
+  const scansAfterPersist = fullScans
+  assert.deepEqual(getPromptSnapshot(session), snapA)
+  assert.deepEqual(getPromptSnapshot(session), snapA)
+  assert.equal(fullScans, scansAfterPersist, 'repeated reads at the same seq must not re-scan snapshotEvents')
+
+  const snapB = snapshotOf([section('persona', 100, 'b')], { provider: 'p', model: 'm2' })
+  appendPluginRecord(session, PROMPT_SNAPSHOT_EVENT, { snapshot: snapB })
+  assert.deepEqual(getPromptSnapshot(session), snapB)
+  assert.equal(fullScans, scansAfterPersist, 'incremental scan reads only newly appended events via eventAt')
 })

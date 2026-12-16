@@ -35,6 +35,12 @@ export function apply(ctx: SurfaceContext, config: SurfaceConfig = {}): void {
   if (denyOnly !== undefined && (!Array.isArray(denyOnly) || denyOnly.some(name => typeof name !== 'string'))) {
     throw new TypeError('zcode-surface: deny must be an array of tool names')
   }
+  if (denyOnly?.includes('run_code')) {
+    ctx.logger?.warn('zcode-surface: ignoring reserved PTC tool "run_code" in deny list because DSH forbids restricting it')
+  }
+  const configuredDeny = denyOnly === undefined
+    ? undefined
+    : [...new Set(denyOnly.filter(name => name !== 'run_code'))]
 
   let masked: string[] = []
   let dispose: (() => void) | undefined
@@ -45,39 +51,31 @@ export function apply(ctx: SurfaceContext, config: SurfaceConfig = {}): void {
     if (syncing) return
     const allowed = new Set([...configured, ...(ctx.get('zcodeSettings')?.surfaceAllow() ?? [])])
     let deny: string[]
-    if (typeof ctx.tools.view === 'function') {
-      const known = ctx.tools.view().restrictableNames
-      deny = (denyOnly === undefined
-        ? [...known].filter(name => name !== 'run_code' && !allowed.has(name))
-        : denyOnly.filter(name => known.has(name) && name !== 'run_code' && !allowed.has(name))
-      ).sort()
-    } else if (denyOnly !== undefined) {
+    if (configuredDeny !== undefined) {
       // DSH 0.3.x restrict({ deny }) accepts unoffered names directly.
-      deny = denyOnly.filter(name => name !== 'run_code' && !allowed.has(name)).sort()
+      deny = configuredDeny.filter(name => !allowed.has(name)).sort()
     } else {
-      let known: readonly { readonly name: string }[]
-      try {
-        known = ctx.tools.getAll?.() ?? []
-      } catch {
-        // The unscoped root may not be mounted yet; tools/change will re-run sync.
-        return
-      }
-      deny = [...new Set(known.map(tool => tool.name))]
+      const known = ctx.tools.names().restrictable
+      deny = [...known]
         .filter(name => name !== 'run_code' && !allowed.has(name))
         .sort()
     }
     if (deny.length === masked.length && deny.every((name, index) => name === masked[index])) return
     syncing = true
     try {
-      dispose?.()
-      dispose = deny.length === 0 ? undefined : ctx.tools.restrict({ deny })
+      const previous = dispose
+      const next = deny.length === 0 ? undefined : ctx.tools.restrict({ deny })
+      dispose = next
       masked = deny
+      previous?.()
     } finally {
       syncing = false
     }
   }
 
-  ctx.on('tools/change', sync)
+  if (configuredDeny === undefined) {
+    ctx.on('tools/change', sync)
+  }
   ctx.on('settings/document-updated', sync)
   sync()
 }

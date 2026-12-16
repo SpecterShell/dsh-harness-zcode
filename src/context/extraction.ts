@@ -177,13 +177,10 @@ export async function extractTurnMemory(
     | undefined;
   if (!policyService) throw new Error("Memory extraction requires sandbox policy enforcement");
   const policy = policyService.resolve({ session: agent.session });
-  const memoryWorkspaceRoot = agent.session.header?.cwd ?? policy.workspaceRoot;
-  const memoryPolicy = memoryWorkspaceRoot === policy.workspaceRoot
-    ? policy
-    : { ...policy, workspaceRoot: memoryWorkspaceRoot };
+  if (policy.mode === "read-only") return "no-op";
   const memory = await resolveProjectMemory(
     ctx.fs,
-    memoryWorkspaceRoot,
+    policy.workspaceRoot,
     settings.workspaceMemoryRoot,
     signal,
   );
@@ -217,11 +214,11 @@ export async function extractTurnMemory(
     mergedFacts,
     factsIntent,
     signal,
-    memoryPolicy,
+    policy,
   );
   if (mergedIndex !== normalizeIndex(existingIndex)) {
     const indexIntent = await ctx.waterfall("fs/write-intent", target, agent, () => undefined);
-    await ctx.fs.writeText(target, mergedIndex, indexIntent, signal, memoryPolicy);
+    await ctx.fs.writeText(target, mergedIndex, indexIntent, signal, policy);
   }
   return "written";
 }

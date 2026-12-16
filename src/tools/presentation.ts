@@ -80,14 +80,68 @@ function withinBudget<T>(value: T): T | Record<string, never> {
  * the persistence budget. Dropping from the tail preserves result order.
  */
 function boundedPrefix<T, M>(items: readonly T[], build: (kept: T[]) => M): M {
+  const full = build(items.slice());
+  if (serializedBytes(full) <= PRESENTATION_META_MAX_BYTES) return full;
   let low = 0;
-  let high = items.length;
+  let high = items.length - 1;
   while (low < high) {
     const middle = Math.ceil((low + high) / 2);
     if (serializedBytes(build(items.slice(0, middle))) <= PRESENTATION_META_MAX_BYTES) low = middle;
     else high = middle - 1;
   }
   return build(items.slice(0, low));
+}
+
+function projectPatchHunks(
+  path: string,
+  hunks: readonly { lines: readonly string[] }[],
+  maxBytes?: number,
+): FileDiff[] | undefined {
+  const diffs: FileDiff[] = [];
+  let estimatedBytes = 0;
+  for (const hunk of hunks) {
+    const oldLines: string[] = [];
+    const newLines: string[] = [];
+    let lastTag: " " | "-" | "+" | undefined;
+    let oldNoNewline = false;
+    let newNoNewline = false;
+    for (const line of hunk.lines) {
+      if (line.startsWith("\\")) {
+        if (lastTag === "-") oldNoNewline = true;
+        else if (lastTag === "+") newNoNewline = true;
+        else if (lastTag === " ") {
+          oldNoNewline = true;
+          newNoNewline = true;
+        }
+        continue;
+      }
+      const text = line.slice(1);
+      if (line.startsWith("-")) {
+        oldLines.push(text);
+        lastTag = "-";
+      } else if (line.startsWith("+")) {
+        newLines.push(text);
+        lastTag = "+";
+      } else {
+        oldLines.push(text);
+        newLines.push(text);
+        lastTag = " ";
+      }
+    }
+    let oldText = oldLines.length > 0 ? oldLines.join("\n") : null;
+    let newText = newLines.join("\n");
+    // Preserve trailing-newline-only edits so diff cards do not render identical sides.
+    if (oldText !== null && oldText === newText && oldNoNewline !== newNoNewline) {
+      if (oldNoNewline) newText += "\n";
+      else oldText += "\n";
+    }
+    if (maxBytes !== undefined) {
+      estimatedBytes += Buffer.byteLength(path) + Buffer.byteLength(newText) + (oldText === null ? 0 : Buffer.byteLength(oldText));
+      if (estimatedBytes > maxBytes) return undefined;
+    }
+    diffs.push({ path, oldText, newText });
+  }
+  return diffs;
 }
 
 /**
@@ -97,27 +151,7 @@ function boundedPrefix<T, M>(items: readonly T[], build: (kept: T[]) => M): M {
  */
 export function computeHunkDiffs(path: string, before: string, after: string): FileDiff[] {
   const patch = structuredPatch("", "", before, after, undefined, undefined, { context: 3 });
-  const diffs: FileDiff[] = [];
-  for (const hunk of patch.hunks) {
-    const oldLines: string[] = [];
-    const newLines: string[] = [];
-    for (const line of hunk.lines) {
-      if (line.startsWith("\\")) continue;
-      const text = line.slice(1);
-      if (line.startsWith("-")) oldLines.push(text);
-      else if (line.startsWith("+")) newLines.push(text);
-      else {
-        oldLines.push(text);
-        newLines.push(text);
-      }
-    }
-    diffs.push({
-      path,
-      oldText: oldLines.length > 0 ? oldLines.join("\n") : null,
-      newText: newLines.join("\n"),
-    });
-  }
-  return diffs;
+  return projectPatchHunks(path, patch.hunks) ?? [];
 }
 
 /** Project a bounded native read-card value from the existing numbered text. */
@@ -139,9 +173,22 @@ export function readPresentationMeta(value: ReadValue) {
 
 /** Project native write-card metadata, including a whole-file create diff. */
 export function writePresentationMeta(value: WriteValue) {
-  const diffs = value.originalFile === null
-    ? [{ path: value.filePath, oldText: null, newText: value.content }]
-    : computeHunkDiffs(value.filePath, value.originalFile, value.content);
+  if (value.originalFile === null) {
+    if (Buffer.byteLength(value.content) > PRESENTATION_META_MAX_BYTES) return {};
+    return withinBudget({
+      operation: value.type,
+      path: value.filePath,
+      diffs: [{ path: value.filePath, oldText: null, newText: value.content }],
+    });
+  }
+  const patch = structuredPatch("", "", value.originalFile, value.content, undefined, undefined, {
+    context: 3,
+    maxEditLength: 4096,
+    timeout: 250,
+  });
+  if (patch === undefined) return {};
+  const diffs = projectPatchHunks(value.filePath, patch.hunks, PRESENTATION_META_MAX_BYTES);
+  if (diffs === undefined) return {};
   return withinBudget({
     operation: value.type,
     path: value.filePath,
@@ -202,6 +249,17 @@ function groupFiles(entries: readonly { path: string; match?: SearchLineMatch }[
 export function grepPresentationMeta(value: GrepValue) {
   const files = grepFiles(value);
   if (files === undefined) return {};
+  const totalMatches = value.numMatches ?? files.reduce(
+    (sum, file) => sum + (file.matches.length === 0 ? 1 : file.matches.length),
+    0,
+  );
+  const full = {
+    shape: "matches" as const,
+    files,
+    truncated: value.truncated,
+    total: totalMatches,
+  };
+  if (serializedBytes(full) <= PRESENTATION_META_MAX_BYTES) return full;
   const entries = flattenFiles(files);
   return boundedPrefix(entries, (kept) => ({
     shape: "matches" as const,

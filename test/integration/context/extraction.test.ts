@@ -153,3 +153,54 @@ test('a failed facts write leaves no pointer behind', async (t) => {
   // The turn must not fail, and no pointer may exist without facts.
   await assert.rejects(readFile(join(workspace, '.zcode/memory/MEMORY.md'), 'utf8'))
 })
+
+test('extraction preserves host sandbox policy workspaceRoot and skips writes in read-only mode', async (t) => {
+  const { host, session, workspace } = await setup(t)
+  const outside = await temporary(t)
+  // Simulate a read-only policy: extraction must return no-op without creating directories or writing.
+  setSandboxMode(session, 'read-only')
+  await runTurn(host, agentFor(session))
+  await assert.rejects(readFile(join(workspace, '.zcode/memory/FACTS.md'), 'utf8'))
+
+  // When host policy pins a workspaceRoot that differs from session.header.cwd,
+  // extraction must target and pass the host policy's workspaceRoot untouched.
+  const pinnedHost = new Context() as HostValue
+  t.after(() => pinnedHost.fiber.dispose())
+  await mountSessions(pinnedHost)
+  await mount(pinnedHost, SessionProjectionRegistry)
+  await mount(pinnedHost, LlmRuntime)
+  await mount(pinnedHost, TokenMeter)
+  await mount(pinnedHost, SystemPrompt)
+  await mount(pinnedHost, LocalFileSystem)
+  await mount(pinnedHost, WorkingDirectoryService)
+  const pinnedPolicy = { mode: 'workspace-write' as const, workspaceRoot: workspace }
+  pinnedHost.provide('sandboxPolicy', { resolve: () => pinnedPolicy })
+  const seenPolicies: unknown[] = []
+  const origWriteText = pinnedHost.fs.writeText.bind(pinnedHost.fs)
+  pinnedHost.fs.writeText = async (...args: unknown[]) => {
+    seenPolicies.push(args[4])
+    return origWriteText(...args)
+  }
+  const { model } = createFakeModel({ reply: '- Policy root wins.' })
+  pinnedHost.llm.registerAdapter(['fake'], model)
+  await mount(pinnedHost, context, {})
+
+  const otherSession = await createSession(pinnedHost, undefined, { meta: { cwd: outside } })
+  otherSession.append('request/header', {
+    header: { config: { provider: 'fake', model: 'fake' }, cwd: outside },
+    reason: 'initial',
+  })
+  otherSession.append('turn/start', { turn: 1 })
+  otherSession.append(
+    'user/message',
+    createUserMessage({ content: [{ type: 'text', text: 'remember policy root' }], source: { kind: 'user' } }),
+    { surfaceOp: 'append' },
+  )
+  otherSession.append('turn/end', { turn: 1 })
+
+  await runTurn(pinnedHost, agentFor(otherSession))
+  assert.ok(seenPolicies.length > 0)
+  assert.ok(seenPolicies.every(policy => policy === pinnedPolicy), 'extraction must pass the host policy verbatim')
+  assert.match(await readFile(join(workspace, '.zcode/memory/FACTS.md'), 'utf8'), /Policy root wins/)
+  await assert.rejects(readFile(join(outside, '.zcode/memory/FACTS.md'), 'utf8'))
+})

@@ -104,6 +104,10 @@ test('the memory read stays rooted at the policy workspace root after a cwd chan
   await writeFile(join(workspace, '.zcode/memory/MEMORY.md'), 'rooted memory body\n', 'utf8')
   await writeFile(join(outside, '.zcode/memory/MEMORY.md'), 'outside memory body\n', 'utf8')
 
+  // Pin the host policy workspace root to `workspace` while mutable cwd moves outside.
+  const origResolve = host.sandboxPolicy.resolve.bind(host.sandboxPolicy)
+  host.sandboxPolicy.resolve = (req: HostValue) => ({ ...origResolve(req), workspaceRoot: workspace })
+
   // A Bash cd moves the mutable working directory outside the workspace.
   agent.session.append('working-directory/change', { cwd: outside })
   const text = await preStep(host, agent)

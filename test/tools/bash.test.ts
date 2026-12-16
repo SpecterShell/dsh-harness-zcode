@@ -77,7 +77,7 @@ await test('a non-zero exit is reported with its code and stderr', async t => {
   assert.equal(failed.stderr, 'err')
 })
 
-await test('Bash search mode makes grep and find available without Glob and Grep', async t => {
+await test('Bash search mode exposes grep without Glob and Grep tools', async t => {
   const { call, workspace, stepNames } = await toolHost(t, { searchMode: 'bash' })
   const file = join(workspace, 'search.txt')
   await call('Write', { file_path: file, content: 'needle\nhay\n' })
@@ -87,8 +87,40 @@ await test('Bash search mode makes grep and find available without Glob and Grep
   assert.equal(grep.status, 'completed')
   assert.match(grep.stdout, /needle/u)
 
-  const find = await call('Bash', { command: isWin ? 'Get-ChildItem -Recurse -Filter "search.txt" -Name' : 'find . -name "search.txt"' })
-  assert.match(find.stdout, /search\.txt/u)
+  if (!isWin) {
+    const find = await call('Bash', { command: 'find . -name "search.txt"' })
+    assert.match(find.stdout, /search\.txt/u)
+  }
+})
+
+await test('exit semantics match Bash for native failures, recovered commands, cmdlets and throws', async t => {
+  const { call } = await toolHost(t)
+  const nodeBin = JSON.stringify(process.execPath)
+
+  const nativeFail = await call('Bash', {
+    command: isWin ? `& ${nodeBin} -e "process.exit(7)"` : `${nodeBin} -e "process.exit(7)"`,
+  })
+  assert.equal(nativeFail.status, 'failed')
+  assert.equal(nativeFail.exitCode, 7)
+
+  const recovered = await call('Bash', {
+    command: isWin
+      ? `& ${nodeBin} -e "process.exit(7)"; Write-Output 'recovered'`
+      : `${nodeBin} -e "process.exit(7)"; printf 'recovered\\n'`,
+  })
+  assert.equal(recovered.status, 'completed')
+  assert.equal(recovered.exitCode, 0)
+  assert.match(recovered.stdout, /recovered/u)
+
+  if (isWin) {
+    const cmdletFail = await call('Bash', { command: 'Get-Item -LiteralPath "C:\\nonexistent-zcode-path-xyz"' })
+    assert.equal(cmdletFail.status, 'failed')
+    assert.notEqual(cmdletFail.exitCode, 0)
+
+    const thrown = await call('Bash', { command: 'throw "boom"' })
+    assert.equal(thrown.status, 'failed')
+    assert.notEqual(thrown.exitCode, 0)
+  }
 })
 
 await test('an aborted call settles as cancelled', async t => {

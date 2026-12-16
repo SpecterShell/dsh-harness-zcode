@@ -1,7 +1,7 @@
 /**
  * Prove the mask rules the surface row applies to inherited tool names.
  *
- * The row only ever talks to `ctx.tools.view()`, `restrict()` and two events,
+ * The row only ever talks to `ctx.tools.names()`, `restrict()` and two events,
  * so a recording double stands in for the registry here. The proof that the
  * mask follows a real Agent binding lives in `test/integration/preset.test.ts`;
  * this file is about the rules and their triggers.
@@ -32,18 +32,23 @@ async function provide(ctx: HostValue, name: string, value: unknown): Promise<vo
 function registry(names: string[], emit: () => void) {
   const known = new Set(names)
   const installed: string[][] = []
-  let active: string[] | undefined
+  const layers = new Set<string[]>()
   const tools = {
-    view: () => ({ restrictableNames: known }),
+    names: () => ({ restrictable: known, known }),
     restrict: (filter: { deny: readonly string[] }) => {
-      active = [...filter.deny]
-      installed.push(active)
+      const layer = [...filter.deny]
+      layers.add(layer)
+      installed.push(layer)
       // The real service emits synchronously from `restrict`.
       queueMicrotask(emit)
-      return () => { active = undefined }
+      return () => { layers.delete(layer) }
     },
   }
-  return { tools, installed, active: () => active }
+  const active = () => {
+    const entries = [...layers]
+    return entries.length === 0 ? undefined : entries.at(-1)
+  }
+  return { tools, installed, layers, active }
 }
 
 await test('the mask hides every inherited name the row does not allow', async t => {
@@ -67,6 +72,7 @@ await test('the settings allow list merges with the row list and re-syncs', asyn
 
   allowText = 'read, glob'
   ctx.emit('settings/document-updated')
+  assert.equal(fake.layers.size, 1, 'replacing a mask disposes the previous layer after installing the new one')
   assert.deepEqual(fake.active(), ['web_search'])
 })
 
@@ -78,7 +84,7 @@ await test('a host tool registered later joins the mask through tools/change', a
   await ctx.plugin(surface, { allow: ['bash'] }).await()
   assert.equal(fake.active(), undefined, 'nothing to hide means no layer at all')
 
-  ;(fake.tools.view().restrictableNames as Set<string>).add('mcp__demo__search')
+  ;(fake.tools.names().restrictable as Set<string>).add('mcp__demo__search')
   ctx.emit('tools/change')
   assert.deepEqual(fake.active(), ['mcp__demo__search'])
 })
@@ -92,11 +98,16 @@ await test('a deny-only surface keeps unrelated inherited tools', async t => {
     deny: ['bash', 'read', 'glob', 'grep'],
     allow: ['read'],
   }).await()
-  assert.deepEqual(fake.active(), ['bash'])
+  // DSH 0.3.x restrict({ deny }) accepts unoffered names directly, so deny-only
+  // surfaces install the full configured deny list (minus allowed names) once
+  // and do not need to subscribe to tools/change.
+  assert.deepEqual(fake.active(), ['bash', 'glob', 'grep'])
+  const installsBefore = fake.installed.length
 
-  ;(fake.tools.view().restrictableNames as Set<string>).add('grep')
+  ;(fake.tools.names().restrictable as Set<string>).add('grep')
   ctx.emit('tools/change')
-  assert.deepEqual(fake.active(), ['bash', 'grep'])
+  assert.equal(fake.installed.length, installsBefore, 'deny-only surface does not reinstall on tools/change')
+  assert.deepEqual(fake.active(), ['bash', 'glob', 'grep'])
 })
 
 await test('an unchanged mask is not reinstalled and an empty mask installs nothing', async t => {
@@ -134,4 +145,30 @@ await test('an invalid allow config fails at mount', async t => {
     ctx.plugin(surface, { deny: 'bash' }).await(),
     /zcode-surface: deny must be an array of tool names/u,
   )
+})
+
+await test('a failed restrict keeps the previous restriction layer intact', async t => {
+  const ctx = new Context()
+  t.after(() => ctx.fiber.dispose())
+  const fake = registry(['bash', 'web_search'], () => ctx.emit('tools/change'))
+  let failNext = false
+  const originalRestrict = fake.tools.restrict
+  fake.tools.restrict = (filter) => {
+    if (failNext) throw new Error('boom')
+    return originalRestrict(filter)
+  }
+  await provide(ctx, 'tools', fake.tools)
+  await ctx.plugin(surface, { allow: ['bash'] }).await()
+  assert.deepEqual(fake.active(), ['web_search'])
+
+  failNext = true
+  ;(fake.tools.names().restrictable as Set<string>).add('mcp__demo__search')
+  assert.throws(
+    () => ctx.emit('tools/change'),
+    (error: unknown) =>
+      error instanceof AggregateError &&
+      error.errors.some((entry) => entry instanceof Error && /boom/u.test(entry.message)),
+  )
+  assert.equal(fake.layers.size, 1, 'previous mask stays installed when replacement fails')
+  assert.deepEqual(fake.active(), ['web_search'])
 })

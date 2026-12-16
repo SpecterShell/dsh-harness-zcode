@@ -20,7 +20,7 @@ import {
 import { renderMemoryIndex, resolveProjectMemory } from "./memory.ts";
 import { applyMicrocompaction } from "./microcompaction.ts";
 import { snapshotOf } from "./prompt.ts";
-import { persistPromptSnapshot } from "./snapshots.ts";
+import { getPromptSnapshot, persistPromptSnapshot } from "./snapshots.ts";
 
 export * from "./compaction.ts";
 export * from "./extraction.ts";
@@ -225,18 +225,6 @@ export function apply(ctx: ContextPlugin, config: Config = {}): void {
     const decision = await next();
     if (decision.kind !== "enter") return decision;
     const cwd = await ctx.workingDirectory.ensure(payload.agent, payload.signal);
-    const current = settings(ctx);
-    const instructionText = await mountedInstructionText(ctx.fs, cwd, payload.signal);
-    const memoryText = current.memoryEnabled
-      ? await mountedMemoryText(
-          ctx.fs,
-          workspaceRootFor(ctx, payload.agent),
-          current.workspaceMemoryRoot,
-          current.memoryMaxBytes,
-          payload.signal,
-        )
-      : "";
-    const text = [instructionText, memoryText].filter(Boolean).join("\n\n");
     const agent = payload.agent as {
       session?: {
         requestHeader?(): { config?: { provider?: string; model?: string } } | undefined;
@@ -246,24 +234,45 @@ export function apply(ctx: ContextPlugin, config: Config = {}): void {
     const routed = agent.session?.requestHeader?.()?.config;
     const provider = routed?.provider ?? agent.options?.provider;
     const model = routed?.model ?? agent.options?.model;
-    const snapshot = persistPromptSnapshot(
-      payload.agent as object,
-      snapshotOf(
-        [
-          { name: "zcode:persona", text: PERSONA, order: 100, cacheHint: "stable" },
-          {
-            name: "zcode:dynamic-behavior",
-            text: DYNAMIC_BEHAVIOR,
-            order: 300,
-            cacheHint: "dynamic",
-          },
-          ...(text
-            ? [{ name: "zcode:workspace-context", text, order: 400, cacheHint: "dynamic" as const }]
-            : []),
-        ],
-        provider && model ? { provider, model } : undefined,
-      ),
-    );
+    const targetModel = provider && model ? { provider, model } : undefined;
+    const existing = getPromptSnapshot(payload.agent as object);
+    let snapshot = existing &&
+      existing.model?.provider === targetModel?.provider &&
+      existing.model?.model === targetModel?.model
+      ? existing
+      : undefined;
+    if (snapshot === undefined) {
+      const current = settings(ctx);
+      const instructionText = await mountedInstructionText(ctx.fs, cwd, payload.signal);
+      const memoryText = current.memoryEnabled
+        ? await mountedMemoryText(
+            ctx.fs,
+            workspaceRootFor(ctx, payload.agent),
+            current.workspaceMemoryRoot,
+            current.memoryMaxBytes,
+            payload.signal,
+          )
+        : "";
+      const text = [instructionText, memoryText].filter(Boolean).join("\n\n");
+      snapshot = persistPromptSnapshot(
+        payload.agent as object,
+        snapshotOf(
+          [
+            { name: "zcode:persona", text: PERSONA, order: 100, cacheHint: "stable" },
+            {
+              name: "zcode:dynamic-behavior",
+              text: DYNAMIC_BEHAVIOR,
+              order: 300,
+              cacheHint: "dynamic",
+            },
+            ...(text
+              ? [{ name: "zcode:workspace-context", text, order: 400, cacheHint: "dynamic" as const }]
+              : []),
+          ],
+          targetModel,
+        ),
+      );
+    }
     const persistedText = snapshot.sections.find(
       (section) => section.name === "zcode:workspace-context",
     )?.text ?? "";
@@ -381,10 +390,9 @@ async function mountedMemoryText(
  */
 function workspaceRootFor(ctx: ContextPlugin, agent: unknown): string {
   const policy = ctx.get("sandboxPolicy");
-  const session = (agent as { session?: { header?: { cwd?: string } } }).session;
+  const session = (agent as { session?: unknown }).session;
   if (!policy || !session) throw new Error("Project memory requires sandbox policy enforcement");
-  const resolved = policy.resolve({ session }).workspaceRoot;
-  return session.header?.cwd ?? resolved;
+  return policy.resolve({ session }).workspaceRoot;
 }
 
 /**

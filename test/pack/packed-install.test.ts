@@ -11,7 +11,7 @@
  * it compiles the package first.
  */
 import assert from 'node:assert/strict'
-import { execFile } from 'node:child_process'
+import { execFile, execFileSync } from 'node:child_process'
 import { cp, mkdir, readdir, readFile, symlink } from 'node:fs/promises'
 import { existsSync } from 'node:fs'
 import { dirname, join, relative } from 'node:path'
@@ -21,6 +21,32 @@ import test from 'node:test'
 import { native, temporary } from '../fixtures/native-host.ts'
 
 const run = promisify(execFile)
+
+/**
+ * Resolve pnpm without `shell: true` (avoids Node 24 DEP0190 and whitespace
+ * argument splitting on Windows). Prefers `npm_execpath` JS entrypoint or a
+ * native `pnpm.exe` binary.
+ */
+function resolvePnpmInvocation(args: string[]): { command: string; args: string[] } {
+  const execPath = process.env.npm_execpath
+  if (execPath && existsSync(execPath)) {
+    if (/\.(?:c|m)?js$/iu.test(execPath)) {
+      return { command: process.execPath, args: [execPath, ...args] }
+    }
+    if (!execPath.toLowerCase().endsWith('.cmd') && !execPath.toLowerCase().endsWith('.bat')) {
+      return { command: execPath, args }
+    }
+  }
+  if (process.platform === 'win32') {
+    const found = execFileSync('where.exe', ['pnpm'], { encoding: 'utf8' })
+      .split(/\r?\n/u)
+      .map(line => line.trim())
+      .filter(Boolean)
+    const nativeExe = found.find(candidate => candidate.toLowerCase().endsWith('.exe'))
+    if (nativeExe) return { command: nativeExe, args }
+  }
+  return { command: 'pnpm', args }
+}
 const repoRoot = dirname(dirname(dirname(fileURLToPath(import.meta.url))))
 const { applyEntryPatches } = await native('cordis-plugin-include')
 const { loadOverlayPatches } = await native('dsh-app-boot')
@@ -56,7 +82,6 @@ async function exec(cwd: string, command: string, args: string[]): Promise<strin
       cwd,
       encoding: 'utf8',
       maxBuffer: 16 * 1024 * 1024,
-      shell: process.platform === 'win32' && command.endsWith('.cmd'),
     })
     return stdout + stderr
   } catch (error) {
@@ -76,7 +101,8 @@ await test('the packed artifact publishes every export and loads with its declar
   }
   await symlink(join(repoRoot, 'node_modules'), join(work, 'node_modules'), process.platform === 'win32' ? 'junction' : 'dir')
 
-  await exec(work, process.platform === 'win32' ? 'pnpm.cmd' : 'pnpm', ['pack', '--pack-destination', out])
+  const pnpmPack = resolvePnpmInvocation(['pack', '--pack-destination', out])
+  await exec(work, pnpmPack.command, pnpmPack.args)
   const tarballs = (await readdir(out)).filter(name => name.endsWith('.tgz'))
   assert.equal(tarballs.length, 1, 'one tarball per pack')
   const installed = join(root, 'installed')
