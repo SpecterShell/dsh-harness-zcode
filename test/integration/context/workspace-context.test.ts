@@ -209,4 +209,13 @@ test('first pre-step after a model switch uses payload.modelSelection and worksp
   settingsState.workspaceMemoryRoot = '.zcode/memory'
   const memAAgain = await preStep(host, agent, { provider: 'fake', model: 'fake-v2' })
   assert.match(memAAgain, /memory-one/, 'A -> B -> A switch must re-inject A as the latest active context')
+  agent.session.append('user/message', createUserMessage({ content: [{ type: 'text', text: memAAgain }], source: { kind: 'user' } }), { surfaceOp: 'append' })
+
+  // An unrelated <system-reminder> mentioning MEMORY.md must not be treated as a workspace reminder.
+  agent.session.append('user/message', createUserMessage({
+    content: [{ type: 'text', text: '<system-reminder>\nThe file MEMORY.md was modified externally.\n</system-reminder>' }],
+    source: { kind: 'user' },
+  }), { surfaceOp: 'append' })
+  const stillDeduped = await preStep(host, agent, { provider: 'fake', model: 'fake-v2' })
+  assert.equal(stillDeduped, '', 'unrelated system-reminder must not trigger duplicate workspace injection')
 })

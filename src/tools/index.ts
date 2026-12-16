@@ -10,6 +10,7 @@ import type { Context } from "@deepseek-ai/cordis";
 import type {} from "@deepseek-ai/dsh-working-directory";
 import { defineTool, ToolArgsError, ToolContextUnavailableError } from "@deepseek-ai/dsh-tools";
 import { FsError, type FsTarget, type FsVersion, type FsWriteIntent } from "@deepseek-ai/dsh-fs";
+import { randomUUID } from "node:crypto";
 import { basename, dirname, isAbsolute, relative, resolve, sep } from "node:path";
 import { performance } from "node:perf_hooks";
 import {
@@ -734,9 +735,10 @@ export function apply(ctx: Context): void {
       }
       const workdir = await cwd(ctx, exec);
       const pwsh = isPwshShell(shellService(ctx));
+      const cwdMarker = `${CWD_MARKER}${randomUUID()}:`;
       const script = pwsh
-        ? buildPwshScript(args.command, searchMode(ctx) === "bash")
-        : buildBashScript(args.command, searchMode(ctx) === "bash");
+        ? buildPwshScript(args.command, searchMode(ctx) === "bash", cwdMarker)
+        : buildBashScript(args.command, searchMode(ctx) === "bash", cwdMarker);
       const outcome = await executeShell(ctx, exec, {
         command: script,
         workdir,
@@ -746,22 +748,24 @@ export function apply(ctx: Context): void {
       let stdout = outcome.stdout.text;
       const stderrResult = truncateBytes(outcome.stderr.text, OUTPUT_MAX_BYTES, outcome.stderr.truncated);
       if (!outcome.aborted && !outcome.timedOut) {
-        const inlineMarker = stdout.lastIndexOf(`\n${CWD_MARKER}`);
-        if (outcome.stdout.truncated && outcome.stdout.spillPath !== undefined) {
-          // Prefer the spill file tail so a cwd marker split across the 30 KB
-          // capture boundary never persists a half-truncated working directory.
+        const inlineMarker = stdout.lastIndexOf(`\n${cwdMarker}`);
+        if (outcome.stdout.truncated) {
+          // Strip any partial per-call marker from the truncated capture, and
+          // only update cwd from the complete spill tail (never a truncated line).
           if (inlineMarker >= 0) {
             stdout = stdout.slice(0, inlineMarker);
             if (stdout.endsWith("\r")) stdout = stdout.slice(0, -1);
           }
-          const tail = await readSpillTail(ctx, outcome.stdout.spillPath, exec.signal);
-          const tailMarker = tail.lastIndexOf(`\n${CWD_MARKER}`);
-          if (tailMarker >= 0) {
-            const nextCwd = tail.slice(tailMarker + CWD_MARKER.length + 1).trim();
-            if (nextCwd.length > 0) await ctx.workingDirectory.set(requireAgent(exec), nextCwd, exec.signal);
+          if (outcome.stdout.spillPath !== undefined) {
+            const tail = await readSpillTail(ctx, outcome.stdout.spillPath, exec.signal);
+            const tailMarker = tail.lastIndexOf(`\n${cwdMarker}`);
+            if (tailMarker >= 0) {
+              const nextCwd = tail.slice(tailMarker + cwdMarker.length + 1).trim();
+              if (nextCwd.length > 0) await ctx.workingDirectory.set(requireAgent(exec), nextCwd, exec.signal);
+            }
           }
         } else if (inlineMarker >= 0) {
-          const nextCwd = stdout.slice(inlineMarker + CWD_MARKER.length + 1).trim();
+          const nextCwd = stdout.slice(inlineMarker + cwdMarker.length + 1).trim();
           stdout = stdout.slice(0, inlineMarker);
           if (stdout.endsWith("\r")) stdout = stdout.slice(0, -1);
           if (nextCwd.length > 0) await ctx.workingDirectory.set(requireAgent(exec), nextCwd, exec.signal);
@@ -789,14 +793,14 @@ export function apply(ctx: Context): void {
   registerSearchTools(ctx, touches);
 }
 
-function buildBashScript(command: string, includeSearchPrelude: boolean): string {
+function buildBashScript(command: string, includeSearchPrelude: boolean, cwdMarker: string): string {
   const prelude = includeSearchPrelude ? embeddedSearchPrelude() : "";
   return `${prelude}
-trap 'status=$?; printf "\\n${CWD_MARKER}%s\\n" "$PWD"; exit "$status"' EXIT
+trap 'status=$?; printf "\\n${cwdMarker}%s\\n" "$PWD"; exit "$status"' EXIT
 eval -- ${shellQuote(command)}`;
 }
 
-function buildPwshScript(command: string, includeSearchPrelude: boolean): string {
+function buildPwshScript(command: string, includeSearchPrelude: boolean, cwdMarker: string): string {
   const prelude = includeSearchPrelude ? embeddedPwshSearchPrelude() : "";
   // ConstrainedLanguage-safe wrapper (no .NET static calls like [Console] or [scriptblock])
   // so it works inside dsh-pwsh-sandbox read-only / workspace-write sandboxes.
@@ -815,7 +819,7 @@ ${command}
   $__zcode_rc = if ($global:LASTEXITCODE -and $global:LASTEXITCODE -ne 0) { $global:LASTEXITCODE } else { 1 }
   Write-Error $_
 } finally {
-  Write-Output ("\`n${CWD_MARKER}" + (Get-Location).ProviderPath)
+  Write-Output ("\`n${cwdMarker}" + (Get-Location).ProviderPath)
 }
 if ($__zcode_rc -ne 0) { exit $__zcode_rc }`;
 }

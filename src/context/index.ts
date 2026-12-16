@@ -309,7 +309,7 @@ export function apply(ctx: ContextPlugin, config: Config = {}): void {
         ],
       };
     }
-    const reminderText = `<system-reminder>\n${persistedText}\n</system-reminder>`;
+    const reminderText = `<system-reminder>\n${WORKSPACE_CONTEXT_MARKER}\n${persistedText}\n</system-reminder>`;
     // Compare only against the most recent visible workspace reminder so A->B->A
     // switches re-inject A while unchanged consecutive steps avoid duplication.
     if (lastVisible === reminderText) {
@@ -330,15 +330,15 @@ export function apply(ctx: ContextPlugin, config: Config = {}): void {
   });
 }
 
+const WORKSPACE_CONTEXT_MARKER = "<!-- zcode:workspace-context -->";
 const WORKSPACE_CONTEXT_REVOKED =
-  "<system-reminder>\nThe previously provided workspace instructions and project memory no longer apply.\n</system-reminder>";
+  `<system-reminder>\n${WORKSPACE_CONTEXT_MARKER}\nThe previously provided workspace instructions and project memory no longer apply.\n</system-reminder>`;
 
 function isWorkspaceReminderText(text: string): boolean {
-  if (text === WORKSPACE_CONTEXT_REVOKED) return true;
-  if (!text.startsWith("<system-reminder>\n") || !text.endsWith("\n</system-reminder>")) {
-    return false;
-  }
-  return text.includes("Contents of ") || text.includes("# Project memory") || text.includes("MEMORY.md");
+  return (
+    text.startsWith(`<system-reminder>\n${WORKSPACE_CONTEXT_MARKER}\n`) &&
+    text.endsWith("\n</system-reminder>")
+  );
 }
 
 function lastVisibleWorkspaceReminder(messages: readonly unknown[] | undefined): string | undefined {
