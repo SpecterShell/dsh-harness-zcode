@@ -33,7 +33,7 @@ jobs:
           persist-credentials: false
           ref: ${{ inputs.source-tag || github.sha }}
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: ${{ env.NODE_VERSION }}
           cache: pnpm
@@ -46,22 +46,41 @@ jobs:
       - name: Build
         run: pnpm build
       - name: Install the DSH host
-        run: npm install --global "@deepseek-ai/dsh@${DSH_VERSION}"
+        run: npm install --global --no-audit --no-fund "@deepseek-ai/dsh@${DSH_VERSION}"
       - name: Configure the DSH anchor
         run: |
           anchor="$(npm root -g)/@deepseek-ai/dsh/package.json"
           test -f "$anchor"
           echo "DSH_NATIVE_ANCHOR=$anchor" >> "$GITHUB_ENV"
+      - name: Checkout pinned upstream ZCode reference
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: zai-org/ZCode
+          ref: 82a618d43999f50b22115cfba5d602ec2c6b9e8b
+          path: .upstream-zcode
+          persist-credentials: false
+          sparse-checkout: |
+            apps/zcode-cli/packages/core/src/compact
+            apps/zcode-cli/packages/core/src/context
+            apps/zcode-cli/packages/core/src/memory
+            apps/zcode-cli/packages/core/src/tool/handlers
       - name: Install sandbox and search dependencies
         run: sudo apt-get update && sudo apt-get install --yes bubblewrap ripgrep
       - name: Test
+        env:
+          ZCODE_CHECKOUT: ${{ github.workspace }}/.upstream-zcode
         run: pnpm test
       - name: Pack and validate the archive
         id: pack
         shell: bash
         run: |
-          pnpm pack --pack-destination "$RUNNER_TEMP" > /dev/null
-          archive=$(ls "$RUNNER_TEMP"/*.tgz)
+          pack_dir="$(mktemp -d "${RUNNER_TEMP}/zcode-pack.XXXXXX")"
+          pnpm pack --pack-destination "$pack_dir" > /dev/null
+          shopt -s nullglob
+          archives=("$pack_dir"/*.tgz)
+          test "${#archives[@]}" -eq 1
+          archive="${archives[0]}"
+          echo "archive=$archive" >> "$GITHUB_OUTPUT"
           ARCHIVE="$archive" node --input-type=module <<'NODE'
           import assert from 'node:assert/strict'
           import { execFileSync } from 'node:child_process'
@@ -84,6 +103,21 @@ jobs:
           const manifest = JSON.parse(execFileSync('tar', ['-xOf', archive, 'package/package.json'], { encoding: 'utf8' }))
           assert.equal(manifest.name, '@spectershell/dsh-harness-zcode')
           assert.equal(manifest.repository.url, 'git+https://github.com/SpecterShell/dsh-harness-zcode.git')
+          assert.equal(manifest.engines.dsh, '>=0.3.0-rc.1 <0.4.0-0')
+          const expectedPeers = {
+            '@deepseek-ai/cordis': '^4.1.0',
+            '@deepseek-ai/dsh-agent': '>=0.3.0-rc.1 <0.4.0-0',
+            '@deepseek-ai/dsh-fs': '>=0.3.0-rc.1 <0.4.0-0',
+            '@deepseek-ai/dsh-fs-observation-policy': '>=0.3.0-rc.1 <0.4.0-0',
+            '@deepseek-ai/dsh-scope': '>=0.3.0-rc.1 <0.4.0-0',
+            '@deepseek-ai/dsh-session': '>=0.3.0-rc.1 <0.4.0-0',
+            '@deepseek-ai/dsh-session-store': '>=0.3.0-rc.1 <0.4.0-0',
+            '@deepseek-ai/dsh-subprocess': '>=0.3.0-rc.1 <0.4.0-0',
+            '@deepseek-ai/dsh-tools': '>=0.3.0-rc.1 <0.4.0-0',
+            '@deepseek-ai/dsh-working-directory': '>=0.3.0-rc.1 <0.4.0-0',
+          }
+          assert.deepEqual(manifest.peerDependencies, expectedPeers, 'packed manifest peerDependencies must match exact expected map')
+          assert.equal(manifest.dependencies?.marked, '16.4.2', 'packed manifest must pin marked@16.4.2 for upstream memory lexer parity')
           for (const entry of [manifest.main, manifest.exports['./client'], manifest.exports['./tools'].default, manifest.exports['./context'].default, manifest.exports['./surface'].default, manifest.dsh.bundle.patch]) {
             assert.equal(typeof entry, 'string', 'Missing package entry point')
             assert(files.has('package/' + entry.replace(/^\.\//, '')), 'Missing entry point: ' + entry)
@@ -93,6 +127,8 @@ jobs:
           }
           console.log(`Validated ${archive} (${files.size} files)`)
           NODE
+          dsh_root="$(npm root -g)/@deepseek-ai/dsh"
+          node .github/scripts/verify-packed-consumer.mjs --archive "$archive" --dsh-root "$dsh_root"
         env:
           INPUT_SOURCE_TAG: ${{ inputs.source-tag }}
           SOURCE_TAG: ${{ inputs.source-tag || github.ref_name }}
@@ -101,7 +137,7 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: "dsh-harness-zcode-${{ github.sha }}"
-          path: ${{ runner.temp }}/*.tgz
+          path: ${{ steps.pack.outputs.archive }}
           if-no-files-found: error
           retention-days: 14
 
@@ -115,7 +151,7 @@ jobs:
           persist-credentials: false
           ref: ${{ inputs.source-tag || github.sha }}
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: ${{ env.NODE_VERSION }}
           cache: pnpm
@@ -124,12 +160,37 @@ jobs:
       - name: Install ripgrep for the search tools
         run: command -v rg || brew install ripgrep
       - name: Install the DSH host
-        run: npm install --global "@deepseek-ai/dsh@${DSH_VERSION}"
+        run: npm install --global --no-audit --no-fund "@deepseek-ai/dsh@${DSH_VERSION}"
+      - name: Checkout pinned upstream ZCode reference
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: zai-org/ZCode
+          ref: 82a618d43999f50b22115cfba5d602ec2c6b9e8b
+          path: .upstream-zcode
+          persist-credentials: false
+          sparse-checkout: |
+            apps/zcode-cli/packages/core/src/compact
+            apps/zcode-cli/packages/core/src/context
+            apps/zcode-cli/packages/core/src/memory
+            apps/zcode-cli/packages/core/src/tool/handlers
       - name: Test
+        env:
+          ZCODE_CHECKOUT: ${{ github.workspace }}/.upstream-zcode
         run: |
           anchor="$(npm root -g)/@deepseek-ai/dsh/package.json"
           test -f "$anchor"
           DSH_NATIVE_ANCHOR="$anchor" pnpm test
+      - name: Verify packed ESM consumer
+        shell: bash
+        run: |
+          pack_dir="$(mktemp -d "${RUNNER_TEMP}/zcode-pack.XXXXXX")"
+          pnpm pack --pack-destination "$pack_dir" > /dev/null
+          shopt -s nullglob
+          archives=("$pack_dir"/*.tgz)
+          test "${#archives[@]}" -eq 1
+          archive="${archives[0]}"
+          dsh_root="$(npm root -g)/@deepseek-ai/dsh"
+          node .github/scripts/verify-packed-consumer.mjs --archive "$archive" --dsh-root "$dsh_root"
 
   test-windows:
     name: Test on Windows
@@ -141,7 +202,7 @@ jobs:
           persist-credentials: false
           ref: ${{ inputs.source-tag || github.sha }}
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: ${{ env.NODE_VERSION }}
           cache: pnpm
@@ -156,16 +217,50 @@ jobs:
             choco install ripgrep -y
           }
           rg --version
+      - name: Cache npm downloads for DSH
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/npm-cache
+          key: npm-dsh-${{ runner.os }}-${{ env.DSH_VERSION }}
+          restore-keys: |
+            npm-dsh-${{ runner.os }}-
       - name: Install the DSH host
-        run: npm install --global "@deepseek-ai/dsh@${{ env.DSH_VERSION }}"
+        run: npm install --global --cache "${{ runner.temp }}/npm-cache" --no-audit --no-fund "@deepseek-ai/dsh@${{ env.DSH_VERSION }}"
       - name: Configure the DSH anchor
         shell: pwsh
         run: |
           $anchor = Join-Path (npm root -g) '@deepseek-ai\dsh\package.json'
           if (-not (Test-Path $anchor)) { throw "Missing DSH anchor: $anchor" }
           "DSH_NATIVE_ANCHOR=$anchor" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+      - name: Checkout pinned upstream ZCode reference
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: zai-org/ZCode
+          ref: 82a618d43999f50b22115cfba5d602ec2c6b9e8b
+          path: .upstream-zcode
+          persist-credentials: false
+          sparse-checkout: |
+            apps/zcode-cli/packages/core/src/compact
+            apps/zcode-cli/packages/core/src/context
+            apps/zcode-cli/packages/core/src/memory
+            apps/zcode-cli/packages/core/src/tool/handlers
       - name: Test
+        env:
+          ZCODE_CHECKOUT: ${{ github.workspace }}/.upstream-zcode
         run: pnpm test
+      - name: Verify packed ESM consumer
+        shell: pwsh
+        run: |
+          $packDir = Join-Path $env:RUNNER_TEMP "zcode-pack-$([guid]::NewGuid())"
+          New-Item -ItemType Directory -Force -Path $packDir | Out-Null
+          pnpm pack --pack-destination $packDir | Out-Null
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $archives = @(Get-ChildItem -Path $packDir -Filter '*.tgz')
+          if ($archives.Count -ne 1) { throw "Expected exactly 1 packed archive in $packDir, found $($archives.Count)" }
+          $archive = $archives[0].FullName
+          $dshRoot = Join-Path (npm root -g) '@deepseek-ai\dsh'
+          node .github/scripts/verify-packed-consumer.mjs --archive $archive --dsh-root $dshRoot
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
   links:
     name: Markdown links
