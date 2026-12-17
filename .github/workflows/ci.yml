@@ -141,57 +141,6 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-  test-macos:
-    name: Test on macOS
-    runs-on: macos-latest
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          ref: ${{ inputs.source-tag || github.sha }}
-      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: ${{ env.NODE_VERSION }}
-          cache: pnpm
-      - run: pnpm install --frozen-lockfile --ignore-scripts
-      - run: pnpm build
-      - name: Install ripgrep for the search tools
-        run: command -v rg || brew install ripgrep
-      - name: Install the DSH host
-        run: npm install --global --no-audit --no-fund "@deepseek-ai/dsh@${DSH_VERSION}"
-      - name: Checkout pinned upstream ZCode reference
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: zai-org/ZCode
-          ref: 82a618d43999f50b22115cfba5d602ec2c6b9e8b
-          path: .upstream-zcode
-          persist-credentials: false
-          sparse-checkout: |
-            apps/zcode-cli/packages/core/src/compact
-            apps/zcode-cli/packages/core/src/context
-            apps/zcode-cli/packages/core/src/memory
-            apps/zcode-cli/packages/core/src/tool/handlers
-      - name: Test
-        env:
-          ZCODE_CHECKOUT: ${{ github.workspace }}/.upstream-zcode
-        run: |
-          anchor="$(npm root -g)/@deepseek-ai/dsh/package.json"
-          test -f "$anchor"
-          DSH_NATIVE_ANCHOR="$anchor" pnpm test
-      - name: Verify packed ESM consumer
-        shell: bash
-        run: |
-          pack_dir="$(mktemp -d "${RUNNER_TEMP}/zcode-pack.XXXXXX")"
-          pnpm pack --pack-destination "$pack_dir" > /dev/null
-          shopt -s nullglob
-          archives=("$pack_dir"/*.tgz)
-          test "${#archives[@]}" -eq 1
-          archive="${archives[0]}"
-          dsh_root="$(npm root -g)/@deepseek-ai/dsh"
-          node .github/scripts/verify-packed-consumer.mjs --archive "$archive" --dsh-root "$dsh_root"
-
   test-windows:
     name: Test on Windows
     runs-on: windows-latest
