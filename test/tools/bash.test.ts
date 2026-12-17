@@ -227,14 +227,14 @@ await test('stripTrailingCwdMarker uses exact spill byte-offset provenance and r
   const userLogs = 'Log header\n__ZCODE_CWD__example\nImportant diagnostic'
   assert.equal(stripTrailingCwdMarker(userLogs, marker), userLogs)
 
-  // Round 3 P2-04: Bare full UUID token, UUID + partial path without terminator, and empty cwd payload
+  // Bare full UUID token, UUID + partial path without terminator, and empty cwd payload
   // MUST NOT be stripped without validated exact-offset spill provenance!
   assert.equal(stripTrailingCwdMarker(`payload\n${marker}`, marker), `payload\n${marker}`)
   assert.equal(stripTrailingCwdMarker(`payload\n${marker}/partial`, marker), `payload\n${marker}/partial`)
   assert.equal(stripTrailingCwdMarker(`payload\n${marker}\n`, marker), `payload\n${marker}\n`)
   assert.equal(stripTrailingCwdMarker(`payload\n${marker}\0`, marker, undefined, true), `payload\n${marker}\0`)
   // With validated exact-offset provenance (matching byte offset of `\n`), partial head-truncated full token
-  // AND even a 1-byte leading `\n` boundary ARE stripped (Round 4 P2-02):
+  // AND even a 1-byte leading `\n` boundary ARE stripped:
   const exactOff = Buffer.byteLength('payload', 'utf8')
   assert.equal(stripTrailingCwdMarker(`payload\n${marker}/partial`, marker, { markerByteOffset: exactOff }), 'payload')
   assert.equal(stripTrailingCwdMarker('payload\n', marker, { markerByteOffset: exactOff }, true), 'payload')
@@ -242,7 +242,7 @@ await test('stripTrailingCwdMarker uses exact spill byte-offset provenance and r
   assert.equal(stripTrailingCwdMarker('payload\n', marker, undefined, true), 'payload\n')
   // With mismatched provenance offset, partial full token is preserved untouched:
   assert.equal(stripTrailingCwdMarker(`payload\n${marker}/partial`, marker, { markerByteOffset: exactOff + 100 }), `payload\n${marker}/partial`)
-  // Round 4 P2-08 & Round 10/12: Complete NUL-terminated marker records preserve trailing
+  // Complete NUL-terminated marker records preserve trailing
   // diagnostic text AND any user-owned trailing CR/CRLF for BOTH bash and pwsh dialects.
   assert.equal(
     stripTrailingCwdMarker(`payload\n${marker}/work\0late diagnostic`, marker, undefined, true),
@@ -268,44 +268,44 @@ await test('stripTrailingCwdMarker uses exact spill byte-offset provenance and r
   assert.equal(
     stripTrailingCwdMarker(`payload\n${marker}/work/line1\nline2\r\0\nlate`, marker, undefined, false),
     'payloadlate',
-    'Round 10 R10-P2-01: NUL-terminated pwsh record strips embedded LF/CR path cleanly',
+    'NUL-terminated pwsh record strips embedded LF/CR path cleanly',
   )
   assert.equal(
     stripTrailingCwdMarker(`payload\r\n${marker}C:\\work\r\n`, marker, undefined, false),
     `payload\r\n${marker}C:\\work\r\n`,
-    'Round 10 R10-P2-01: bare CRLF without NUL does not terminate pwsh marker record',
+    'bare CRLF without NUL does not terminate pwsh marker record',
   )
-  // Round 9 R9-P2-02: Replacement-decoded U+FFFD prefix MUST NOT trigger partial-marker stripping
+  // Replacement-decoded U+FFFD prefix MUST NOT trigger partial-marker stripping
   // unless exact raw prefix bytes match, while ordinary multibyte UTF-8 and verified literal U+FFFD work!
   assert.equal(
     stripTrailingCwdMarker('\uFFFD\n', marker, { markerByteOffset: 3 }, true),
     '\uFFFD\n',
-    'Round 9 R9-P2-02: unverified U+FFFD prefix must not strip legitimate trailing newline',
+    'unverified U+FFFD prefix must not strip legitimate trailing newline',
   )
   assert.equal(
     stripTrailingCwdMarker('\uFFFD\n', marker, { markerByteOffset: 3, rawPrefixBytes: Buffer.from([0xff, 0x0a, 0x78]) }, true),
     '\uFFFD\n',
-    'Round 9 R9-P2-02: mismatched raw bytes behind U+FFFD preserve legitimate newline verbatim',
+    'mismatched raw bytes behind U+FFFD preserve legitimate newline verbatim',
   )
   assert.equal(
     stripTrailingCwdMarker('\uFFFD\n', marker, { markerByteOffset: 3, rawPrefixBytes: Buffer.from('\uFFFD', 'utf8') }, true),
     '\uFFFD',
-    'Round 9 R9-P2-02: verified genuine literal U+FFFD strips partial marker while keeping literal U+FFFD intact',
+    'verified genuine literal U+FFFD strips partial marker while keeping literal U+FFFD intact',
   )
   const mbPrefix = '你好🚀'
   assert.equal(
     stripTrailingCwdMarker(`${mbPrefix}\n${marker.slice(0, 12)}`, marker, { markerByteOffset: Buffer.byteLength(mbPrefix, 'utf8') }, true),
     mbPrefix,
-    'Round 9 R9-P2-02: ordinary multibyte UTF-8 prefix still strips partial marker cleanly',
+    'ordinary multibyte UTF-8 prefix still strips partial marker cleanly',
   )
 })
 
-await test('P2-04/P2-05/P2-06: Bash rejects incomplete spill provenance, preserves POSIX trailing-space cwd, and strips complete marker on timeout/abort without mutating cwd', async (t) => {
+await test('Bash rejects incomplete spill provenance, preserves POSIX trailing-space cwd, and strips complete marker on timeout/abort without mutating cwd', async (t) => {
   const { writeFile } = await import('node:fs/promises')
   const { native, mount, mountSessions, createSession, temporary } = await import('../fixtures/native-host.ts')
   const tools = await import('../../src/tools/index.ts')
 
-  // P2-05 / Round 4 P2-03: POSIX sibling directories differing by trailing space, embedded newline,
+  // POSIX sibling directories differing by trailing space, embedded newline,
   // or terminal CR preserve exact directory names across Bash calls (including spilled stdout).
   if (!isWin) {
     const { call, workspace } = await toolHost(t)
@@ -317,32 +317,32 @@ await test('P2-04/P2-05/P2-06: Bash rejects incomplete spill provenance, preserv
     assert.equal(moved.status, 'completed')
     assert.equal(moved.stdout, join(workspace, 'example '))
     const stayed = await call('Bash', { command: 'printf "%s" "$PWD"' })
-    assert.equal(stayed.stdout, join(workspace, 'example '), 'P2-05: trailing space in POSIX directory name must be preserved')
+    assert.equal(stayed.stdout, join(workspace, 'example '), 'trailing space in POSIX directory name must be preserved')
 
     const movedNl = await call('Bash', { command: "cd $'../example\\nsuffix' && printf '%s' \"$PWD\"" })
     assert.equal(movedNl.status, 'completed')
     assert.equal(movedNl.stdout, join(workspace, 'example\nsuffix'))
     const stayedNl = await call('Bash', { command: 'printf "%s" "$PWD"' })
-    assert.equal(stayedNl.stdout, join(workspace, 'example\nsuffix'), 'Round 3 P2-05: embedded newline in POSIX directory name must be preserved')
+    assert.equal(stayedNl.stdout, join(workspace, 'example\nsuffix'), 'embedded newline in POSIX directory name must be preserved')
 
-    // Round 4 P2-03 / Round 5 P2-07: terminal CR directory (`example\r`) both inline and spilled.
+    // terminal CR directory (`example\r`) both inline and spilled.
     // First return to `workspace` in a separate call so the spilled call genuinely transitions cwd!
     const movedCr = await call('Bash', { command: "cd $'../example\\r' && printf '%s' \"$PWD\"" })
     assert.equal(movedCr.status, 'completed')
     assert.equal(movedCr.stdout, join(workspace, 'example\r'))
     assert.equal(movedCr.cwd, join(workspace, 'example\r'))
     const stayedCr = await call('Bash', { command: 'printf "%s" "$PWD"' })
-    assert.equal(stayedCr.stdout, join(workspace, 'example\r'), 'Round 4 P2-03: terminal CR in POSIX directory name must be preserved')
+    assert.equal(stayedCr.stdout, join(workspace, 'example\r'), 'terminal CR in POSIX directory name must be preserved')
     const backHome = await call('Bash', { command: 'cd .. && printf "%s" "$PWD"' })
     assert.equal(backHome.cwd, workspace)
     const spilledCr = await call('Bash', { command: "cd $'example\\r' && head -c 35000 /dev/zero | tr '\\0' 'x'" })
     assert.equal(spilledCr.status, 'completed')
-    assert.equal(spilledCr.stdoutTruncated, true, 'Round 5 P2-07: spilled call must genuinely truncate stdout')
-    assert.equal(spilledCr.cwd, join(workspace, 'example\r'), 'Round 5 P2-07: spilled stdout transitions cwd to terminal CR POSIX dir')
+    assert.equal(spilledCr.stdoutTruncated, true, 'spilled call must genuinely truncate stdout')
+    assert.equal(spilledCr.cwd, join(workspace, 'example\r'), 'spilled stdout transitions cwd to terminal CR POSIX dir')
     const afterSpillCr = await call('Bash', { command: 'printf "%s" "$PWD"' })
-    assert.equal(afterSpillCr.stdout, join(workspace, 'example\r'), 'Round 5 P2-07: subsequent Bash call runs inside recovered terminal CR dir')
+    assert.equal(afterSpillCr.stdout, join(workspace, 'example\r'), 'subsequent Bash call runs inside recovered terminal CR dir')
 
-    // Round 10 R10-P2-02: Mutating or unsetting `$PWD` inside a Bash command MUST NOT spoof
+    // Mutating or unsetting `$PWD` inside a Bash command MUST NOT spoof
     // persisted cwd (inline OR spilled); EXIT trap validates `$PWD -ef .` and falls back to `builtin pwd -P`!
     const realSub = join(workspace, 'real-pwd-sub')
     const spoofDir = join(workspace, 'spoof-pwd-dir')
@@ -351,7 +351,7 @@ await test('P2-04/P2-05/P2-06: Bash rejects incomplete spill provenance, preserv
     await call('Bash', { command: `cd '${workspace}'` })
     const spoofedInline = await call('Bash', { command: `cd '${realSub}' && PWD='${spoofDir}' && printf 'ok'` })
     assert.equal(spoofedInline.status, 'completed')
-    assert.equal(spoofedInline.cwd, realSub, 'Round 10 R10-P2-02: mutated $PWD must not spoof inline cwd')
+    assert.equal(spoofedInline.cwd, realSub, 'mutated $PWD must not spoof inline cwd')
     const checkAfterSpoofInline = await call('Bash', { command: 'pwd -P' })
     assert.equal(checkAfterSpoofInline.stdout.trim(), realSub)
 
@@ -361,11 +361,11 @@ await test('P2-04/P2-05/P2-06: Bash rejects incomplete spill provenance, preserv
     })
     assert.equal(spoofedSpill.status, 'completed')
     assert.equal(spoofedSpill.stdoutTruncated, true)
-    assert.equal(spoofedSpill.cwd, realSub, 'Round 10 R10-P2-02: mutated $PWD must not spoof spilled cwd')
+    assert.equal(spoofedSpill.cwd, realSub, 'mutated $PWD must not spoof spilled cwd')
     const checkAfterSpoofSpill = await call('Bash', { command: 'pwd -P' })
     assert.equal(checkAfterSpoofSpill.stdout.trim(), realSub)
 
-    // Round 11 R11-P2-01: When `$PWD` is unset AND `builtin pwd -P` fails (`enable -n pwd`),
+    // When `$PWD` is unset AND `builtin pwd -P` fails (`enable -n pwd`),
     // the fallback MUST NOT emit a fabricated `"x"` sentinel pathname (inline OR spilled),
     // even when a sibling directory literally named `x` exists!
     const siblingX = join(workspace, 'x')
@@ -376,7 +376,7 @@ await test('P2-04/P2-05/P2-06: Bash rejects incomplete spill provenance, preserv
     assert.equal(failedPwdInline.exitCode, 0)
     assert.equal(failedPwdInline.stdout, 'ok-inline')
     assert.equal(failedPwdInline.stderr, '', 'failed internal cwd discovery must not pollute user stderr')
-    assert.equal(failedPwdInline.cwd, workspace, 'Round 11 R11-P2-01: failed pwd fallback preserves last confirmed cwd inline')
+    assert.equal(failedPwdInline.cwd, workspace, 'failed pwd fallback preserves last confirmed cwd inline')
     const afterFailedPwdInline = await call('Bash', { command: 'pwd -P' })
     assert.equal(afterFailedPwdInline.stdout.trim(), workspace)
 
@@ -386,12 +386,12 @@ await test('P2-04/P2-05/P2-06: Bash rejects incomplete spill provenance, preserv
     assert.equal(failedPwdSpill.status, 'completed')
     assert.equal(failedPwdSpill.exitCode, 0)
     assert.equal(failedPwdSpill.stdoutTruncated, true)
-    assert.equal(failedPwdSpill.cwd, workspace, 'Round 11 R11-P2-01: failed pwd fallback preserves last confirmed cwd when spilled')
+    assert.equal(failedPwdSpill.cwd, workspace, 'failed pwd fallback preserves last confirmed cwd when spilled')
     const afterFailedPwdSpill = await call('Bash', { command: 'pwd -P' })
     assert.equal(afterFailedPwdSpill.stdout.trim(), workspace)
   }
 
-  // Round 4 P1-03 / Round 5 P2-05: Failed Bash commands (exitCode !== 0) MUST NOT persist `cd` changes
+  // Failed Bash commands (exitCode !== 0) MUST NOT persist `cd` changes
   // (both inline and spilled), verifying both structured cwd AND actual subsequent shell output!
   {
     const { call, workspace } = await toolHost(t)
@@ -401,13 +401,13 @@ await test('P2-04/P2-05/P2-06: Bash rejects incomplete spill provenance, preserv
     const failed = await call('Bash', { command: failCmd })
     assert.equal(failed.status, 'failed')
     assert.equal(failed.exitCode, 1)
-    assert.equal(failed.cwd, workspace, 'Round 4 P1-03: failed command must not report changed cwd')
-    assert.doesNotMatch(failed.stdout, /__ZCODE_CWD__/u, 'Round 4 P1-03: marker is stripped even on failed command')
+    assert.equal(failed.cwd, workspace, 'failed command must not report changed cwd')
+    assert.doesNotMatch(failed.stdout, /__ZCODE_CWD__/u, 'marker is stripped even on failed command')
     assert.match(failed.stdout, /before-fail/)
     const pwdCmd = isWin ? '(Get-Location).Path' : 'pwd'
     const nextAfterFail = await call('Bash', { command: pwdCmd })
-    assert.equal(nextAfterFail.cwd, workspace, 'Round 4 P1-03: subsequent call remains in original cwd after failed cd')
-    assert.equal(nextAfterFail.stdout.trim(), workspace, 'Round 5 P2-05: actual shell pwd output confirms original workspace')
+    assert.equal(nextAfterFail.cwd, workspace, 'subsequent call remains in original cwd after failed cd')
+    assert.equal(nextAfterFail.stdout.trim(), workspace, 'actual shell pwd output confirms original workspace')
 
     // Spilled-output failing command variant
     const spillFailCmd = isWin
@@ -416,15 +416,15 @@ await test('P2-04/P2-05/P2-06: Bash rejects incomplete spill provenance, preserv
     const spillFailed = await call('Bash', { command: spillFailCmd })
     assert.equal(spillFailed.status, 'failed')
     assert.equal(spillFailed.exitCode, 2)
-    assert.equal(spillFailed.stdoutTruncated, true, 'Round 5 P2-05: spilled failure actually exercises stdout truncation')
-    assert.equal(spillFailed.cwd, workspace, 'Round 4 P1-03: spilled failed command must not persist cwd')
+    assert.equal(spillFailed.stdoutTruncated, true, 'spilled failure actually exercises stdout truncation')
+    assert.equal(spillFailed.cwd, workspace, 'spilled failed command must not persist cwd')
     assert.doesNotMatch(spillFailed.stdout, /__ZCODE_CWD__/u)
     const nextAfterSpillFail = await call('Bash', { command: pwdCmd })
     assert.equal(nextAfterSpillFail.cwd, workspace)
-    assert.equal(nextAfterSpillFail.stdout.trim(), workspace, 'Round 5 P2-05: actual shell pwd confirms spilled failure did not mutate cwd')
+    assert.equal(nextAfterSpillFail.stdout.trim(), workspace, 'actual shell pwd confirms spilled failure did not mutate cwd')
   }
 
-  // P2-04 & P2-06: Exercise Bash tool against mocked shell outcomes for incomplete spill records
+  // Exercise Bash tool against mocked shell outcomes for incomplete spill records
   // and interrupted (timeout/abort) executions containing a complete per-call marker.
   const { Context } = await native('cordis')
   const { ToolsService } = await native('dsh-tools')
@@ -477,7 +477,7 @@ await test('P2-04/P2-05/P2-06: Bash rejects incomplete spill provenance, preserv
     return m[1]!
   }
 
-  // P2-04: Empty spill, incomplete spill (missing cwd/terminator), unreadable spill, AND bare full UUID token
+  // Empty spill, incomplete spill (missing cwd/terminator), unreadable spill, AND bare full UUID token
   // in stdout MUST NOT grant provenance or strip unvalidated marker suffixes.
   const emptySpill = join(workspace, 'empty.spill')
   await writeFile(emptySpill, '', 'utf8')
@@ -514,12 +514,12 @@ await test('P2-04/P2-05/P2-06: Bash rejects incomplete spill provenance, preserv
     assert.equal(
       res.stdout,
       `${expectedOut}\n… output truncated`,
-      `P2-04 (${label}): invalid spill must not authorize marker stripping`,
+      `(${label}): invalid spill must not authorize marker stripping`,
     )
     assert.equal(await host.workingDirectory.ensure(agent), workspace)
   }
 
-  // P2-06: Timeout and cancellation containing a complete NUL-terminated per-call marker MUST strip
+  // Timeout and cancellation containing a complete NUL-terminated per-call marker MUST strip
   // the marker from stdout while refusing to persist the cwd change.
   const otherDir = join(workspace, 'should-not-persist')
   await mkdir(otherDir, { recursive: true })
@@ -537,8 +537,8 @@ await test('P2-04/P2-05/P2-06: Bash rejects incomplete spill provenance, preserv
     const res = await runBash()
     assert.equal(res.status, 'cancelled')
     assert.equal(res.interrupted, true)
-    assert.equal(res.stdout, 'partial output', `P2-06 (${mode}): complete per-call marker must be stripped unconditionally`)
-    assert.equal(await host.workingDirectory.ensure(agent), workspace, `P2-06 (${mode}): interrupted call must not persist cwd`)
+    assert.equal(res.stdout, 'partial output', `(${mode}): complete per-call marker must be stripped unconditionally`)
+    assert.equal(await host.workingDirectory.ensure(agent), workspace, `(${mode}): interrupted call must not persist cwd`)
   }
 
   // Both `bash` (NUL-terminated) and `pwsh` (NUL + CRLF-terminated) emit a single wrapper-owned `\n` before the marker!
@@ -589,7 +589,7 @@ await test('P2-04/P2-05/P2-06: Bash rejects incomplete spill provenance, preserv
     const spillFile = join(workspace, `valid-${dialect}.spill`)
 
     // (1) Exit 0 with valid spill + partial randomized UUID prefix (`marker.slice(0, 20)`)
-    //     -> strips partial randomized marker AND persists destA (Round 6 R6-P3-02)!
+    // -> strips partial randomized marker AND persists destA!
     dOutcome = async (command) => {
       const marker = extractMarkerFromCommand(command)
       await writeFile(spillFile, `ok-uuid${nl}${marker}${destA}${term}`, 'utf8')
@@ -639,7 +639,7 @@ await test('P2-04/P2-05/P2-06: Bash rejects incomplete spill provenance, preserv
     assert.equal(rEmptyCwd.stdout, `empty-cwd${nl}__ZCODE_CWD__\n… output truncated`, `(${dialect}) empty cwd spill rejected`)
     assert.equal(await dHost.workingDirectory.ensure(dAgent), destB)
 
-    // (3b) Round 6 R6-P3-02 & Round 7 R7-P3-02: Missing spill file AND unterminated spill record
+    // (3b) Missing spill file AND unterminated spill record
     //      across BOTH dialects preserve complete stdout (including randomized UUID suffix) verbatim
     //      and leave cwd unchanged at destB!
     let missingPrefix = ''
@@ -677,7 +677,7 @@ await test('P2-04/P2-05/P2-06: Bash rejects incomplete spill provenance, preserv
     assert.equal(rUntermSpill.cwd, destB, `(${dialect}) unterminated spill retains previous returned cwd`)
     assert.equal(await dHost.workingDirectory.ensure(dAgent), destB)
 
-    // (3c) Round 8 R8-P2-01: Raw spill containing invalid UTF-8 POSIX cwd bytes (`61 FF`) MUST NOT
+    // (3c) Raw spill containing invalid UTF-8 POSIX cwd bytes (`61 FF`) MUST NOT
     //      collapse onto a lossy U+FFFD directory (`61 EF BF BD`): `workingDirectory.set()` is NOT
     //      called and previous cwd stays unchanged, while a valid literal U+FFFD directory succeeds!
     if (!isPwshDialect) {
@@ -705,9 +705,9 @@ await test('P2-04/P2-05/P2-06: Bash rejects incomplete spill provenance, preserv
           }
         }
         const rInvalidUtf8Cwd = await runD()
-        assert.equal(rInvalidUtf8Cwd.stdout, 'bad-utf8-cwd\n… output truncated', 'Round 8 R8-P2-01: validated marker stripped cleanly even when cwd bytes are non-UTF-8')
-        assert.deepEqual(setCallsInvalid, [], 'Round 8 R8-P2-01: workingDirectory.set must NEVER receive lossy U+FFFD path')
-        assert.equal(rInvalidUtf8Cwd.cwd, destB, 'Round 8 R8-P2-01: structured cwd remains previous confirmed directory')
+        assert.equal(rInvalidUtf8Cwd.stdout, 'bad-utf8-cwd\n… output truncated', 'validated marker stripped cleanly even when cwd bytes are non-UTF-8')
+        assert.deepEqual(setCallsInvalid, [], 'workingDirectory.set must NEVER receive lossy U+FFFD path')
+        assert.equal(rInvalidUtf8Cwd.cwd, destB, 'structured cwd remains previous confirmed directory')
         assert.equal(await dHost.workingDirectory.ensure(dAgent), destB)
 
         // Valid UTF-8 cwd containing literal U+FFFD (EF BF BD) remains distinguishable and persists!
@@ -728,10 +728,10 @@ await test('P2-04/P2-05/P2-06: Bash rejects incomplete spill provenance, preserv
           }
         }
         const rValidLiteralFffd = await runD()
-        assert.equal(rValidLiteralFffd.cwd, literalReplacementDir, 'Round 8 R8-P2-01: valid literal U+FFFD directory persists cleanly')
+        assert.equal(rValidLiteralFffd.cwd, literalReplacementDir, 'valid literal U+FFFD directory persists cleanly')
         assert.equal(await dHost.workingDirectory.ensure(dAgent), literalReplacementDir)
 
-        // Round 9 R9-P2-02: Controlled Bash spill where raw byte 0xFF (1 byte) was lossily decoded
+        // Controlled Bash spill where raw byte 0xFF (1 byte) was lossily decoded
         // as U+FFFD (3 UTF-8 bytes) so `"\uFFFD\n"` collides with raw marker byte offset 3!
         // The legitimate newline MUST survive unchanged while the valid spill cwd IS still recovered!
         dOutcome = async (command) => {
@@ -754,9 +754,9 @@ await test('P2-04/P2-05/P2-06: Bash rejects incomplete spill provenance, preserv
         assert.equal(
           rLossyCollision.stdout,
           '\uFFFD\n\n… output truncated',
-          'Round 9 R9-P2-02: lossy U+FFFD stdout must not strip legitimate user newline',
+          'lossy U+FFFD stdout must not strip legitimate user newline',
         )
-        assert.equal(rLossyCollision.cwd, destA, 'Round 9 R9-P2-02: valid spill cwd is still recovered')
+        assert.equal(rLossyCollision.cwd, destA, 'valid spill cwd is still recovered')
         assert.equal(await dHost.workingDirectory.ensure(dAgent), destA)
 
         // Genuine literal U+FFFD output in raw spill (`EF BF BD 0A ...`) strips partial marker cleanly!
@@ -776,11 +776,11 @@ await test('P2-04/P2-05/P2-06: Bash rejects incomplete spill provenance, preserv
           }
         }
         const rTrueLiteralFffdOut = await runD()
-        assert.equal(rTrueLiteralFffdOut.stdout, '\uFFFD\n… output truncated', 'Round 9 R9-P2-02: genuine literal U+FFFD strips partial marker while keeping literal U+FFFD')
+        assert.equal(rTrueLiteralFffdOut.stdout, '\uFFFD\n… output truncated', 'genuine literal U+FFFD strips partial marker while keeping literal U+FFFD')
         assert.equal(rTrueLiteralFffdOut.cwd, destB)
         assert.equal(await dHost.workingDirectory.ensure(dAgent), destB)
 
-        // Round 10 R10-P2-03: Controlled >4 KiB U+FFFD spill cases:
+        // Controlled >4 KiB U+FFFD spill cases:
         // (1) Matching >4 KiB literal U+FFFD raw prefix verifies and strips partial marker + recovers cwd.
         const largeLiteralPrefix = '\uFFFD'.repeat(2_000) // 6,000 UTF-8 bytes > 4 KiB
         dOutcome = async (command) => {
@@ -799,7 +799,7 @@ await test('P2-04/P2-05/P2-06: Bash rejects incomplete spill provenance, preserv
           }
         }
         const rLargeMatched = await runD()
-        assert.equal(rLargeMatched.stdout, `${largeLiteralPrefix}\n… output truncated`, 'Round 10 R10-P2-03: >4 KiB genuine U+FFFD prefix strips partial marker')
+        assert.equal(rLargeMatched.stdout, `${largeLiteralPrefix}\n… output truncated`, '>4 KiB genuine U+FFFD prefix strips partial marker')
         assert.equal(rLargeMatched.cwd, destA)
         assert.equal(await dHost.workingDirectory.ensure(dAgent), destA)
 
@@ -834,13 +834,13 @@ await test('P2-04/P2-05/P2-06: Bash rejects incomplete spill provenance, preserv
             }
           }
           const rPrefixIoFail = await runD()
-          assert.equal(injectedPrefixIoFail, true, 'Round 10 R10-P2-03: secondary range read I/O failure was triggered')
-          assert.equal(rPrefixIoFail.cwd, destB, 'Round 10 R10-P2-03: secondary prefix read I/O error must NOT discard already-recovered valid spill cwd')
+          assert.equal(injectedPrefixIoFail, true, 'secondary range read I/O failure was triggered')
+          assert.equal(rPrefixIoFail.cwd, destB, 'secondary prefix read I/O error must NOT discard already-recovered valid spill cwd')
           assert.equal(await dHost.workingDirectory.ensure(dAgent), destB)
           assert.equal(
             rPrefixIoFail.stdout,
             `${largeLiteralPrefix}\n${expectedIoFailMarkerPrefix}\n… output truncated`,
-            'Round 11 R10-P2-03 residual: unverified partial marker is preserved verbatim on secondary read I/O error',
+            'unverified partial marker is preserved verbatim on secondary read I/O error',
           )
         } finally {
           dHost.fs.readByteRange = origReadByteRange
@@ -896,11 +896,11 @@ await test('P2-04/P2-05/P2-06: Bash rejects incomplete spill provenance, preserv
                 agent: dAgent,
               }),
               (err: unknown) => err === abortReason,
-              `Round 11 R11-P2-02 (${cancelBoundary}): cancellation propagates exact abort error`,
+              `(${cancelBoundary}): cancellation propagates exact abort error`,
             )
-            assert.deepEqual(setCallsInvalid, [], `Round 11 R11-P2-02 (${cancelBoundary}): zero workingDirectory.set calls after abort`)
+            assert.deepEqual(setCallsInvalid, [], `(${cancelBoundary}): zero workingDirectory.set calls after abort`)
             if (cancelBoundary === 'tail-fulfill') {
-              assert.equal(abortRangeCalls, 1, 'Round 11 R11-P2-02 (tail-fulfill): aborts before secondary prefix read')
+              assert.equal(abortRangeCalls, 1, '(tail-fulfill): aborts before secondary prefix read')
             }
           } finally {
             dHost.fs.readByteRange = origReadByteRange
@@ -911,7 +911,7 @@ await test('P2-04/P2-05/P2-06: Bash rejects incomplete spill provenance, preserv
       }
     }
 
-    // (3d) Round 9 R9-P2-01: PowerShell inline AND spilled cwd recovery MUST preserve valid
+    // (3d) PowerShell inline AND spilled cwd recovery MUST preserve valid
     //      trailing Unicode whitespace (U+00A0 non-breaking space) without `.trim()` collapsing
     //      `example\u00A0` onto sibling `example`!
     if (isPwshDialect) {
@@ -938,7 +938,7 @@ await test('P2-04/P2-05/P2-06: Bash rejects incomplete spill provenance, preserv
           }
         }
         const rInlineNbsp = await runD()
-        assert.equal(rInlineNbsp.cwd, nbspDir, 'Round 9 R9-P2-01: inline pwsh preserves trailing U+00A0')
+        assert.equal(rInlineNbsp.cwd, nbspDir, 'inline pwsh preserves trailing U+00A0')
         assert.equal(await dHost.workingDirectory.ensure(dAgent), nbspDir)
         assert.equal(setCallsPwsh.at(-1), nbspDir)
 
@@ -960,11 +960,11 @@ await test('P2-04/P2-05/P2-06: Bash rejects incomplete spill provenance, preserv
         }
         const rSpilledNbsp = await runD()
         assert.equal(rSpilledNbsp.stdout, 'spilled-nbsp\n… output truncated')
-        assert.equal(rSpilledNbsp.cwd, nbspDir, 'Round 9 R9-P2-01: spilled pwsh preserves trailing U+00A0 without .trim()')
+        assert.equal(rSpilledNbsp.cwd, nbspDir, 'spilled pwsh preserves trailing U+00A0 without.trim()')
         assert.equal(await dHost.workingDirectory.ensure(dAgent), nbspDir)
-        assert.equal(setCallsPwsh.at(-1), nbspDir, 'Round 9 R9-P2-01: workingDirectory.set receives untrimmed U+00A0 pathname')
+        assert.equal(setCallsPwsh.at(-1), nbspDir, 'workingDirectory.set receives untrimmed U+00A0 pathname')
 
-        // Round 10 R10-P2-01 & Round 11 residual: NUL-terminated PowerShell records preserve POSIX
+        // NUL-terminated PowerShell records preserve POSIX
         // paths containing embedded LF (`\n`) and trailing CR (`\r`) across BOTH inline and spilled
         // modes. On POSIX, create real sibling directories and verify real host workingDirectory
         // persistence end-to-end; on Windows (where LF/CR are illegal in NTFS names), verify parser
@@ -998,10 +998,10 @@ await test('P2-04/P2-05/P2-06: Bash rejects incomplete spill provenance, preserv
           }
           const rInlineSpecial = await runD()
           assert.equal(rInlineSpecial.stdout, `pwsh-inline-${label}`)
-          assert.equal(rInlineSpecial.cwd, targetDir, `Round 11 R10-P2-01: inline pwsh preserves ${label} path`)
+          assert.equal(rInlineSpecial.cwd, targetDir, `inline pwsh preserves ${label} path`)
           assert.equal(setCallsPwsh.at(-1), targetDir)
           if (!isWin) {
-            assert.equal(await dHost.workingDirectory.ensure(dAgent), targetDir, `Round 11 R10-P2-01: real host persists inline pwsh ${label} path`)
+            assert.equal(await dHost.workingDirectory.ensure(dAgent), targetDir, `real host persists inline pwsh ${label} path`)
           }
 
           if (!isWin) await origSetPwsh(dAgent, plainPosixDir)
@@ -1020,10 +1020,10 @@ await test('P2-04/P2-05/P2-06: Bash rejects incomplete spill provenance, preserv
           }
           const rSpillSpecial = await runD()
           assert.equal(rSpillSpecial.stdout, `pwsh-spill-${label}\n… output truncated`)
-          assert.equal(rSpillSpecial.cwd, targetDir, `Round 11 R10-P2-01: spilled pwsh preserves ${label} path`)
+          assert.equal(rSpillSpecial.cwd, targetDir, `spilled pwsh preserves ${label} path`)
           assert.equal(setCallsPwsh.at(-1), targetDir)
           if (!isWin) {
-            assert.equal(await dHost.workingDirectory.ensure(dAgent), targetDir, `Round 11 R10-P2-01: real host persists spilled pwsh ${label} path`)
+            assert.equal(await dHost.workingDirectory.ensure(dAgent), targetDir, `real host persists spilled pwsh ${label} path`)
           }
         }
 
@@ -1081,7 +1081,7 @@ await test('P2-04/P2-05/P2-06: Bash rejects incomplete spill provenance, preserv
     assert.equal(rSpillDiag.stdout, 'spilledtrailing-spill-diag\n… output truncated', `(${dialect}) spilled trailing diagnostic survives`)
     assert.equal(rSpillDiag.cwd, destB)
 
-    // (6) Round 5 P2-02: Rejected `workingDirectory.set()` on a valid spill propagates cleanly
+    // (6) Rejected `workingDirectory.set()` on a valid spill propagates cleanly
     //     (consistent with inline path) instead of being swallowed into the spill-recovery catch!
     const origSet = dHost.workingDirectory.set.bind(dHost.workingDirectory)
     dHost.workingDirectory.set = async () => { throw new Error('simulated-cwd-set-failure') }
@@ -1097,7 +1097,7 @@ await test('P2-04/P2-05/P2-06: Bash rejects incomplete spill provenance, preserv
           stderr: { text: '', truncated: false },
         }
       }
-      await assert.rejects(runD(), /simulated-cwd-set-failure/, `(${dialect}) Round 5 P2-02: workingDirectory.set failure is not swallowed by spill recovery`)
+      await assert.rejects(runD(), /simulated-cwd-set-failure/, `(${dialect}) workingDirectory.set failure is not swallowed by spill recovery`)
     } finally {
       dHost.workingDirectory.set = origSet
     }
@@ -1144,7 +1144,7 @@ await test('P2-04/P2-05/P2-06: Bash rejects incomplete spill provenance, preserv
       }
     }
 
-    // (7) Round 5 P2-05: Delegated subordinate sessions (persisted `header.delegationDepth > 0`
+    // (7) Delegated subordinate sessions (persisted `header.delegationDepth > 0`
     //     OR runtime `options.subagentDepth > 0`, matching @deepseek-ai/dsh-subagent `delegationDepthOf`)
     //     strip the wrapper cwd marker on exit 0 WITHOUT persisting cwd via `workingDirectory.set()`!
     for (const variant of ['header', 'runtime'] as const) {

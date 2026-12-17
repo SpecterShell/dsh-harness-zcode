@@ -77,7 +77,7 @@ await test('Read handles large files (>256 KiB) with bounded scan, hard rendered
   assert.equal(exactEof.totalLines, 4_000, 'exact-EOF read establishes exact totalLines')
   assert.equal(exactEof.truncated, false, 'exact-EOF read must report truncated: false')
 
-  // 1c) P2-01: Final line fitting within remaining output budget (without space for truncation suffix) is kept, not dropped.
+  // 1c) Final line fitting within remaining output budget (without space for truncation suffix) is kept, not dropped.
   const tightFinal = join(workspace, 'tight-final.txt')
   await writeFile(
     tightFinal,
@@ -85,24 +85,24 @@ await test('Read handles large files (>256 KiB) with bounded scan, hard rendered
     'utf8',
   )
   const tightRes = await call('Read', { file_path: tightFinal, offset: 2, limit: 2 })
-  assert.equal(tightRes.numLines, 2, 'P2-01: fitting final line must not be dropped when truncation suffix would not fit')
+  assert.equal(tightRes.numLines, 2, 'fitting final line must not be dropped when truncation suffix would not fit')
   assert.equal(tightRes.truncated, false)
   assert.equal(tightRes.totalLines, 3)
   assert.ok(tightRes.content.endsWith('\n3\txyz'))
 
-  // 1d) P2-03: Large (> 256 KiB) UTF-8 BOM-prefixed file strips exactly one leading U+FEFF on line 1.
+  // 1d) Large (> 256 KiB) UTF-8 BOM-prefixed file strips exactly one leading U+FEFF on line 1.
   const bomLarge = join(workspace, 'bom-large.txt')
   await writeFile(bomLarge, `\uFEFFfirst-bom-line\n${'b'.repeat(270 * 1024)}\n`, 'utf8')
   const bomRes = await call('Read', { file_path: bomLarge, offset: 1, limit: 1 })
-  assert.equal(bomRes.content, '1\tfirst-bom-line', 'P2-03: large-file Read must strip leading UTF-8 BOM')
+  assert.equal(bomRes.content, '1\tfirst-bom-line', 'large-file Read must strip leading UTF-8 BOM')
   assert.ok(!bomRes.content.includes('\uFEFF'))
 
-  // 1e) Round 3 P2-02: Fitting CRLF line whose `\r` and `\n` cross a 64 KiB chunk boundary must NOT truncate!
+  // 1e) Fitting CRLF line whose `\r` and `\n` cross a 64 KiB chunk boundary must NOT truncate!
   const splitCrlf = join(workspace, 'split-crlf.txt')
   await writeFile(splitCrlf, `\n${'a'.repeat(READ_MAX_OUTPUT_BYTES - 2)}\r\n`, 'utf8')
   const splitCrlfRes = await call('Read', { file_path: splitCrlf, offset: 2, limit: 1 })
   assert.equal(splitCrlfRes.numLines, 1)
-  assert.equal(splitCrlfRes.truncated, false, 'Round 3 P2-02: CRLF split across 64 KiB boundary must not prematurely truncate fitting line')
+  assert.equal(splitCrlfRes.truncated, false, 'CRLF split across 64 KiB boundary must not prematurely truncate fitting line')
   assert.equal(splitCrlfRes.totalLines, 2)
   assert.equal(splitCrlfRes.content, `2\t${'a'.repeat(READ_MAX_OUTPUT_BYTES - 2)}`)
 
@@ -117,7 +117,7 @@ await test('Read handles large files (>256 KiB) with bounded scan, hard rendered
   assert.ok(Buffer.byteLength(giantRes.content, 'utf8') <= READ_MAX_OUTPUT_BYTES)
   assert.ok(!giantRes.content.includes('\uFFFD'), 'UTF-8 truncation stays on character boundary')
 
-  // 2b) P2-01: Nearly-full first line followed by a multi-MB second line stops immediately once remaining
+  // 2b) Nearly-full first line followed by a multi-MB second line stops immediately once remaining
   //     output budget is consumed instead of scanning up to 4 MiB.
   const secondOversized = join(workspace, 'second-oversized.txt')
   const line1 = 'a'.repeat(READ_MAX_OUTPUT_BYTES - 1024)
@@ -162,18 +162,18 @@ await test('Read handles large files (>256 KiB) with bounded scan, hard rendered
   assert.ok(exhausted.content.endsWith('… [line truncated]'))
   assert.ok(Buffer.byteLength(exhausted.content, 'utf8') <= READ_MAX_OUTPUT_BYTES)
 
-  // 3c) P2-02: Scan exhaustion inside the first byte of a multi-byte UTF-8 character on the first requested line
+  // 3c) Scan exhaustion inside the first byte of a multi-byte UTF-8 character on the first requested line
   //     still emits 1 numbered truncated line without flushing an incomplete byte sequence as U+FFFD.
   const utf8LeadExhaust = join(workspace, 'utf8-lead-exhaust.txt')
   await writeFile(utf8LeadExhaust, `${'a'.repeat(READ_MAX_SCAN_BYTES - 2)}\n你abc`, 'utf8')
   const leadRes = await call('Read', { file_path: utf8LeadExhaust, offset: 2, limit: 1 })
-  assert.equal(leadRes.numLines, 1, 'P2-02: scan exhaustion inside first UTF-8 lead byte must still emit 1 truncated line')
+  assert.equal(leadRes.numLines, 1, 'scan exhaustion inside first UTF-8 lead byte must still emit 1 truncated line')
   assert.equal(leadRes.truncated, true)
   assert.equal(leadRes.totalLines, null)
   assert.equal(leadRes.content, '2\t… [line truncated]')
   assert.ok(!leadRes.content.includes('\uFFFD'))
 
-  // 3d) Round 3 P2-03: Scan exhaustion ending immediately after previous line's `\n` (0 bytes consumed from requested line)
+  // 3d) Scan exhaustion ending immediately after previous line's `\n` (0 bytes consumed from requested line)
   //     throws explicit scan-limit error instead of returning silent empty content.
   const exactBoundaryExhaust = join(workspace, 'exact-boundary-exhaust.txt')
   await writeFile(exactBoundaryExhaust, `${'a'.repeat(READ_MAX_SCAN_BYTES - 1)}\nrequested content`, 'utf8')
@@ -189,7 +189,7 @@ await test('Read handles large files (>256 KiB) with bounded scan, hard rendered
   const brokenRes = await call('Read', { file_path: brokenUtf8, offset: 3, limit: 2 })
   assert.ok(brokenRes.content.includes('3\tlast\uFFFD'))
 
-  // 5) Round 3 P2-07: Mid-chunk abort during large-file Read aborts AFTER the 16-byte image sniff AND
+  // 5) Mid-chunk abort during large-file Read aborts AFTER the 16-byte image sniff AND
   //    the first 64 KiB chunk complete, ensuring zero subsequent chunks are requested and no present observation fires.
   const midAc = new AbortController()
   const attemptedRanges: Array<{ offset: number; length: number }> = []
@@ -220,19 +220,19 @@ await test('Read handles large files (>256 KiB) with bounded scan, hard rendered
       }),
       /mid-chunk read cancelled/,
     )
-    assert.equal(sniffCompleted, true, 'P2-07: header sniff completed before chunked read started')
-    assert.equal(completed64kChunks, 1, 'P2-07: first 64 KiB chunk completed before abort')
+    assert.equal(sniffCompleted, true, 'header sniff completed before chunked read started')
+    assert.equal(completed64kChunks, 1, 'first 64 KiB chunk completed before abort')
     assert.equal(
       attemptedRanges.filter(r => r.length === 64 * 1024).length,
       1,
-      'P2-07: zero second 64 KiB chunks were attempted after mid-chunk abort',
+      'zero second 64 KiB chunks were attempted after mid-chunk abort',
     )
-    assert.equal(observedPresent.length, obsCountBeforeAbort, 'P2-07: aborted large-file read emits no fs/observed present')
+    assert.equal(observedPresent.length, obsCountBeforeAbort, 'aborted large-file read emits no fs/observed present')
   } finally {
     host.fs.readByteRange = origRangeForAbort
   }
 
-  // Round 6 R6-P2-02 & Round 7 R7-P3-01: Ordinary text Read cancelled immediately after `readText()`
+  // Ordinary text Read cancelled immediately after `readText()`
   // AND missing-file Read cancelled immediately after `stat()` MUST reject with the exact abort
   // reason, emit NO present/absent observation, record NO restore-eligible touch, and leave the
   // existing file unauthorized for guarded `Edit`!
@@ -260,27 +260,27 @@ await test('Read handles large files (>256 KiB) with bounded scan, hard rendered
         { callId: 'read-text-abort', name: 'Read', arguments: { file_path: abortTextFile }, signal: textAbortCtrl.signal, agent },
       ),
       (err: unknown) => err === textAbortReason,
-      'Round 6 R6-P2-02: ordinary text Read rejects with exact abort reason identity',
+      'ordinary text Read rejects with exact abort reason identity',
     )
     assert.equal(interceptedTextAbort, true)
-    assert.equal(observedPresent.length, obsCountBeforeTextAbort, 'Round 6 R6-P2-02: cancelled text Read emits no fs/observed present')
+    assert.equal(observedPresent.length, obsCountBeforeTextAbort, 'cancelled text Read emits no fs/observed present')
     const touchesAfterTextAbort = [...touchesForAbort.touches(agent as never).values()]
     assert.equal(
       touchesAfterTextAbort.some((entry) => entry.path.endsWith('abort-after-text.txt')),
       false,
-      'Round 6 R6-P2-02: cancelled text Read records no restore-eligible touch',
+      'cancelled text Read records no restore-eligible touch',
     )
     // Guarded Edit on the previously unobserved file MUST still be refused (distinct from filename)!
     await assert.rejects(
       call('Edit', { file_path: abortTextFile, old_string: 'hello', new_string: 'world' }),
       /edit requires reading/i,
-      'Round 7 R7-P3-01: cancelled text Read must not authorize guarded Edit',
+      'cancelled text Read must not authorize guarded Edit',
     )
   } finally {
     host.fs.readText = origReadText
   }
 
-  // Missing-file post-`stat()` cancellation boundary (Round 7 R7-P3-01)
+  // Missing-file post-`stat()` cancellation boundary
   const missingAbortFile = join(workspace, 'missing-abort-after-stat.txt')
   let observedAbsentForMissing = false
   const offAbsentObs = host.on('fs/observed', (target: { displayPath?: string }, obs: { kind: string }) => {
@@ -308,15 +308,15 @@ await test('Read handles large files (>256 KiB) with bounded scan, hard rendered
         { callId: 'read-stat-abort', name: 'Read', arguments: { file_path: missingAbortFile }, signal: statAbortCtrl.signal, agent },
       ),
       (err: unknown) => err === statAbortReason,
-      'Round 7 R7-P3-01: missing-file Read cancelled after stat() rejects with exact abort reason',
+      'missing-file Read cancelled after stat() rejects with exact abort reason',
     )
     assert.equal(interceptedStatAbort, true)
-    assert.equal(observedAbsentForMissing, false, 'Round 7 R7-P3-01: cancelled missing-file Read emits no absent observation')
+    assert.equal(observedAbsentForMissing, false, 'cancelled missing-file Read emits no absent observation')
     const touchesAfterStatAbort = [...touchesForAbort.touches(agent as never).values()]
     assert.equal(
       touchesAfterStatAbort.some((entry) => entry.path.endsWith('missing-abort-after-stat.txt')),
       false,
-      'Round 8 R8-P3-01: cancelled missing-file Read records no matching touch',
+      'cancelled missing-file Read records no matching touch',
     )
   } finally {
     host.fs.stat = origStatForAbort
@@ -348,7 +348,7 @@ await test('Read handles bounded image files and enforces attachments + vision c
     /attachments service is unavailable/,
   )
 
-  // Round 9 R9-P2-03 (case 1): Cancellation immediately after `readByteRange` header sniffing
+  // (case 1): Cancellation immediately after `readByteRange` header sniffing
   // with NO attachments service mounted MUST reject with exact abort reason (NOT attachments-unavailable),
   // emitting zero observations and zero touches!
   const { zcodeFileTouches: touchesForImageTests } = await import('../../src/tools/index.ts')
@@ -387,10 +387,10 @@ await test('Read handles bounded image files and enforces attachments + vision c
           { callId: 'img-sniff-abort', name: 'Read', arguments: { file_path: sniffAbortPng }, signal: sniffCtrl.signal, agent },
         ),
         (err: unknown) => err === sniffReason,
-        'Round 9 R9-P2-03: post-sniff abort rejects with exact abort reason rather than attachments unavailable',
+        'post-sniff abort rejects with exact abort reason rather than attachments unavailable',
       )
       assert.equal(interceptedSniff, true)
-      assert.equal(readBytesAfterSniffAbort, 0, 'Round 9 R9-P2-03: post-sniff abort performs zero full readBytes calls')
+      assert.equal(readBytesAfterSniffAbort, 0, 'post-sniff abort performs zero full readBytes calls')
       assert.equal(observedSniffAbort, false)
       assert.equal(
         [...touchesForImageTests.touches(agent as never).values()].some((e) => e.path.endsWith('abort-after-sniff-no-att')),
@@ -443,7 +443,7 @@ await test('Read handles bounded image files and enforces attachments + vision c
   assert.equal(rendered[1].type, 'image')
   assert.equal(rendered[1].attachment.attachmentId, ok.image.attachmentId)
 
-  // Round 9 R9-P2-03 (case 2): Cancellation immediately after `llm.resolveModelInfo()` resolves
+  // (case 2): Cancellation immediately after `llm.resolveModelInfo()` resolves
   // a non-vision route MUST reject with exact abort reason (NOT non-vision error), with zero
   // `readBytes` / `saveImage` calls, zero observations, and zero touches!
   {
@@ -482,7 +482,7 @@ await test('Read handles bounded image files and enforces attachments + vision c
           { callId: 'img-meta-abort', name: 'Read', arguments: { file_path: metaAbortPng }, signal: metaCtrl.signal, agent },
         ),
         (err: unknown) => err === metaReason,
-        'Round 9 R9-P2-03: post-resolveModelInfo abort rejects with exact abort reason rather than non-vision error',
+        'post-resolveModelInfo abort rejects with exact abort reason rather than non-vision error',
       )
       assert.equal(readBytesAfterMetaAbort, 0)
       assert.equal(saveCallsAfterMetaAbort, 0)
@@ -502,7 +502,7 @@ await test('Read handles bounded image files and enforces attachments + vision c
   // Oversized encoded image input (> min(maxImageBytes, maxMessageImageBytes)) MUST invoke
   // `ctx.fs.readBytes(file, exec.signal, byteCap)` with the EXACT execution signal and minimum
   // byte cap under BOTH limit orderings (per-image smaller AND per-message smaller), reject BEFORE
-  // `attachments.saveImage()`, and record zero matching observations or touches (Round 8/9 R8-P2-03)!
+  // `attachments.saveImage()`, and record zero matching observations or touches!
   const oversizedPng = join(workspace, 'oversized.png')
   await writeFile(oversizedPng, Buffer.concat([ONE_PIXEL_PNG, Buffer.alloc(1500, 0)]))
   const origHostGet = host.get.bind(host)
@@ -545,15 +545,15 @@ await test('Read handles bounded image files and enforces attachments + vision c
           { callId: `img-oversized-${label}`, name: 'Read', arguments: { file_path: oversizedPng }, signal: overCtrl.signal, agent },
         ),
       )
-      assert.equal(reads.length, 1, `R8-P2-03 (${label}): readBytes invoked exactly once`)
-      assert.equal(reads[0]?.signal, overCtrl.signal, `R8-P2-03 (${label}): exact execution signal forwarded`)
-      assert.equal(reads[0]?.cap, 1024, `R8-P2-03 (${label}): exact minimum byteCap (1024) forwarded`)
-      assert.equal(saveCallsOnOversized, 0, `R8-P2-03 (${label}): saveImage never called`)
-      assert.equal(observedOversized, false, `R8-P2-03 (${label}): no matching present observation`)
+      assert.equal(reads.length, 1, `(${label}): readBytes invoked exactly once`)
+      assert.equal(reads[0]?.signal, overCtrl.signal, `(${label}): exact execution signal forwarded`)
+      assert.equal(reads[0]?.cap, 1024, `(${label}): exact minimum byteCap (1024) forwarded`)
+      assert.equal(saveCallsOnOversized, 0, `(${label}): saveImage never called`)
+      assert.equal(observedOversized, false, `(${label}): no matching present observation`)
       assert.equal(
         [...touchesForImageTests.touches(agent as never).values()].some((e) => e.path.endsWith('oversized.png')),
         false,
-        `R8-P2-03 (${label}): no matching restore-eligible touch`,
+        `(${label}): no matching restore-eligible touch`,
       )
     } finally {
       host.fs.readBytes = origReadBytesOversized
@@ -562,7 +562,7 @@ await test('Read handles bounded image files and enforces attachments + vision c
     }
   }
 
-  // Round 8 R8-P2-02: Cancellation immediately after `ctx.fs.readBytes()` resolves MUST reject
+  // Cancellation immediately after `ctx.fs.readBytes()` resolves MUST reject
   // with exact abort reason and NEVER invoke `attachments.saveImage()`, emit present observation,
   // or record a restore-eligible touch!
   const abortAfterBytesImg = join(workspace, 'abort-after-readbytes.png')
@@ -598,16 +598,16 @@ await test('Read handles bounded image files and enforces attachments + vision c
         { callId: 'img-readbytes-abort', name: 'Read', arguments: { file_path: abortAfterBytesImg }, signal: bytesAbortCtrl.signal, agent },
       ),
       (err: unknown) => err === bytesAbortReason,
-      'Round 8 R8-P2-02: image Read cancelled after readBytes rejects with exact abort reason',
+      'image Read cancelled after readBytes rejects with exact abort reason',
     )
     assert.equal(interceptedReadBytes, true)
-    assert.equal(saveCallsAfterBytesAbort, 0, 'Round 8 R8-P2-02: saveImage must never be called after post-readBytes abort')
-    assert.equal(observedAfterBytesAbort, false, 'Round 8 R8-P2-02: no present observation emitted')
+    assert.equal(saveCallsAfterBytesAbort, 0, 'saveImage must never be called after post-readBytes abort')
+    assert.equal(observedAfterBytesAbort, false, 'no present observation emitted')
     const { zcodeFileTouches: touchesForBytes } = await import('../../src/tools/index.ts')
     assert.equal(
       [...touchesForBytes.touches(agent as never).values()].some((entry) => entry.path.endsWith('abort-after-readbytes.png')),
       false,
-      'Round 8 R8-P2-02: no restore-eligible touch recorded',
+      'no restore-eligible touch recorded',
     )
   } finally {
     host.fs.readBytes = origReadBytes
@@ -620,7 +620,7 @@ await test('Read handles bounded image files and enforces attachments + vision c
   await writeFile(corrupt, 'not-a-png')
   await assert.rejects(call('Read', { file_path: corrupt }))
 
-  // Round 4 P2-09: Aborting during a pending `attachments.saveImage()` call MUST reject with
+  // Aborting during a pending `attachments.saveImage()` call MUST reject with
   // the abort reason and publish NEITHER a present `fs/observed` event NOR a restore-eligible touch.
   const abortImg = join(workspace, 'abort-save.png')
   await writeFile(abortImg, ONE_PIXEL_PNG)
@@ -651,12 +651,12 @@ await test('Read handles bounded image files and enforces attachments + vision c
     abortCtrl.abort(abortReason)
     releaseSave()
     await assert.rejects(pendingRead, (err: unknown) => err === abortReason)
-    assert.equal(observedAbortImg, false, 'Round 4 P2-09: cancelled image Read must not publish present fs/observed')
+    assert.equal(observedAbortImg, false, 'cancelled image Read must not publish present fs/observed')
     const { zcodeFileTouches } = await import('../../src/tools/index.ts')
     const touchesAfter = [...zcodeFileTouches.touches(agent as never).values()]
     assert.ok(
       !touchesAfter.some((entry) => entry.path.endsWith('abort-save.png')),
-      'Round 4 P2-09: cancelled image Read must not record a restore-eligible touch',
+      'cancelled image Read must not record a restore-eligible touch',
     )
   } finally {
     offObs()
@@ -751,7 +751,7 @@ await test('Grep supports -A/-B/-C/context precedence, -n:false, -o, type, multi
   })
   assert.deepEqual(pyOnly.filenames, ['src/sample.py'])
 
-  // P2-05: multiline pagination keeps multiline matches intact (never split across pages),
+  // multiline pagination keeps multiline matches intact (never split across pages),
   // counts actual matches accurately, and marks offset > 0 as truncated even at the end.
   const multiFile = join(workspace, 'src/multi.txt')
   await writeFile(multiFile, 'hdr\nALPHA_1\nBETA_1\nsep\nALPHA_2\nBETA_2\nend\n', 'utf8')
@@ -781,7 +781,7 @@ await test('Grep supports -A/-B/-C/context precedence, -n:false, -o, type, multi
   assert.match(multiPage2.content, /5:ALPHA_2\n.*6:BETA_2/)
   assert.doesNotMatch(multiPage2.content, /ALPHA_1/)
 
-  // P2-04: files_with_matches exceeding 20 KB preserves whole filenames intact and puts notice only in render.
+  // files_with_matches exceeding 20 KB preserves whole filenames intact and puts notice only in render.
   const manyDir = join(workspace, 'src/many')
   await mkdir(manyDir, { recursive: true })
   const createdFiles = new Set<string>()
@@ -828,11 +828,11 @@ await test('Grep supports -A/-B/-C/context precedence, -n:false, -o, type, multi
   )
 })
 
-await test('Grep Round 2 regressions: 200k-line multiline no RangeError, linear -o, 3 MiB spill non-empty notice, -o zero-width & pagination, POSIX newline filenames', { timeout: 60_000 }, async (t) => {
+await test('Grep regressions: 200k-line multiline no RangeError, linear -o, 3 MiB spill non-empty notice, -o zero-width & pagination, POSIX newline filenames', { timeout: 60_000 }, async (t) => {
   const { host, call, workspace, agent } = await toolHost(t, { searchMode: 'tools' })
   await mkdir(join(workspace, 'r2'), { recursive: true })
 
-  // P1-01: Single multiline match spanning 200,000 short lines must NOT throw RangeError and must stay <= 20 KB.
+  // Single multiline match spanning 200,000 short lines must NOT throw RangeError and must stay <= 20 KB.
   const hugeMulti = join(workspace, 'r2', 'multiline-200k.txt')
   await writeFile(hugeMulti, `START\n${'x\n'.repeat(200_000)}END\n`, 'utf8')
   const hugeMultiRes = await call('Grep', {
@@ -846,7 +846,7 @@ await test('Grep Round 2 regressions: 200k-line multiline no RangeError, linear 
   assert.ok(Buffer.byteLength(hugeMultiRes.content, 'utf8') <= MAX_GREP_MODEL_BYTES)
   assert.ok(hugeMultiRes.content.includes('START'))
 
-  // P1-02: Long unmatched prefix followed by thousands of same-line `-o` matches runs in linear time.
+  // Long unmatched prefix followed by thousands of same-line `-o` matches runs in linear time.
   const linearOnly = join(workspace, 'r2', 'linear-only.txt')
   await writeFile(linearOnly, `${'z'.repeat(100_000)}${'ab'.repeat(5_000)}\n`, 'utf8')
   const t0 = Date.now()
@@ -857,11 +857,11 @@ await test('Grep Round 2 regressions: 200k-line multiline no RangeError, linear 
     '-o': true,
     head_limit: 0,
   })
-  assert.ok(Date.now() - t0 < 10_000, 'P1-02: -o submatch line-offset computation must be linear time')
+  assert.ok(Date.now() - t0 < 10_000, '-o submatch line-offset computation must be linear time')
   assert.equal(linearRes.numMatches, 5_000)
   assert.ok(Buffer.byteLength(linearRes.content, 'utf8') <= MAX_GREP_MODEL_BYTES)
 
-  // P1-03: Real-ripgrep matching 3 MiB single line exceeding shell capture limit must return explicit truncation notice (never empty).
+  // Real-ripgrep matching 3 MiB single line exceeding shell capture limit must return explicit truncation notice (never empty).
   const spillLine = join(workspace, 'r2', 'spill-3mb.txt')
   await writeFile(spillLine, `NEEDLE${'q'.repeat(3 * 1024 * 1024)}\n`, 'utf8')
   const spillRes = await call('Grep', {
@@ -870,13 +870,13 @@ await test('Grep Round 2 regressions: 200k-line multiline no RangeError, linear 
     output_mode: 'content',
     head_limit: 0,
   })
-  assert.equal(spillRes.truncated, true, 'P1-03: 3 MiB spilled capture sets truncated: true')
-  assert.equal(spillRes.content, '… output truncated', 'P1-03: spilled capture with 0 surviving records emits explicit truncation notice')
+  assert.equal(spillRes.truncated, true, '3 MiB spilled capture sets truncated: true')
+  assert.equal(spillRes.content, '… output truncated', 'spilled capture with 0 surviving records emits explicit truncation notice')
   const grepTool = host.tools.get('Grep', agent)
   const spillRendered = grepTool.output.render({ pattern: 'NEEDLE', output_mode: 'content' }, spillRes)
-  assert.equal(spillRendered[0].text, '… output truncated', 'P1-03: rendered model block is non-empty truncation notice')
+  assert.equal(spillRendered[0].text, '… output truncated', 'rendered model block is non-empty truncation notice')
 
-  // P1-04 / Round 3 P1-02: Zero-width `-o` matches are suppressed; multiple `-o` matches on one line
+  // Zero-width `-o` matches are suppressed; multiple `-o` matches on one line
   // paginate 1 match per page BOTH without context AND with context (`context: 1`, `-B`/`-A`, `-n: false`).
   const onlyLine = join(workspace, 'r2', 'only-multi.txt')
   await writeFile(onlyLine, 'before\nfoo1 bar foo2 baz foo3\nafter\n', 'utf8')
@@ -887,7 +887,7 @@ await test('Grep Round 2 regressions: 200k-line multiline no RangeError, linear 
     '-o': true,
     context: 1,
   })
-  assert.equal(zeroWidth.numMatches, 0, 'P1-04: zero-length -o matches (even with context) must be suppressed')
+  assert.equal(zeroWidth.numMatches, 0, 'zero-length -o matches (even with context) must be suppressed')
   assert.equal(zeroWidth.content, '')
 
   const onlyPage1 = await call('Grep', {
@@ -916,7 +916,7 @@ await test('Grep Round 2 regressions: 200k-line multiline no RangeError, linear 
   assert.match(onlyPage2.content, /:2:foo2$/)
   assert.doesNotMatch(onlyPage2.content, /foo1|foo3/)
 
-  // Round 3 P1-02: `-o` + `context: 1` + `head_limit: 1` paginates per individual submatch with context attached!
+  // `-o` + `context: 1` + `head_limit: 1` paginates per individual submatch with context attached!
   const onlyCtxPage1 = await call('Grep', {
     pattern: 'foo[0-9]',
     path: onlyLine,
@@ -956,7 +956,7 @@ await test('Grep Round 2 regressions: 200k-line multiline no RangeError, linear 
   assert.match(onlyNoNumBefore.content, /-before\n.*:foo1$/)
   assert.doesNotMatch(onlyNoNumBefore.content, /:2:|after/)
 
-  // Round 4 P1-01 / Round 5 P2-04: Selecting multiple `-o` matches with overlapping context MUST
+  // Selecting multiple `-o` matches with overlapping context MUST
   // deduplicate shared context lines, preserve exact fragment ordering, handle consecutive matching
   // lines, emit `--` ONLY between genuinely disjoint hunks, and keep shared 4 KB context within 20 KB!
   const onlyCtxAll3 = await call('Grep', {
@@ -978,7 +978,7 @@ await test('Grep Round 2 regressions: 200k-line multiline no RangeError, linear 
       'r2/only-multi.txt:2:foo3',
       'r2/only-multi.txt-3-after',
     ].join('\n'),
-    'Round 5 P2-04: exact ordered same-line -o fragments with deduplicated shared context',
+    'exact ordered same-line -o fragments with deduplicated shared context',
   )
 
   const adjCtxFile = join(workspace, 'r2', 'only-adj-ctx.txt')
@@ -1025,7 +1025,7 @@ await test('Grep Round 2 regressions: 200k-line multiline no RangeError, linear 
       'r2/only-consec.txt:9:matchC',
       'r2/only-consec.txt-10-farAfter',
     ].join('\n'),
-    'Round 5 P2-04: consecutive matching lines share one hunk and disjoint hunk gets exactly one --',
+    'consecutive matching lines share one hunk and disjoint hunk gets exactly one --',
   )
 
   // Large shared context (~4 KB before + ~4 KB after): 3 matches fit comfortably in ~8 KB when deduplicated.
@@ -1041,7 +1041,7 @@ await test('Grep Round 2 regressions: 200k-line multiline no RangeError, linear 
     context: 1,
     head_limit: 3,
   })
-  assert.equal(bigSharedRes.truncated, false, 'Round 4 P1-01: deduplicated shared 4 KB context fits without truncation')
+  assert.equal(bigSharedRes.truncated, false, 'deduplicated shared 4 KB context fits without truncation')
   assert.equal(
     bigSharedRes.content,
     [
@@ -1053,7 +1053,7 @@ await test('Grep Round 2 regressions: 200k-line multiline no RangeError, linear 
     ].join('\n'),
   )
 
-  // Round 4 P1-02 / Round 5 P2-01: Sparse large context window (`-A 1_000_000`) over 5,000 matches with 0
+  // Sparse large context window (`-A 1_000_000`) over 5,000 matches with 0
   // captured context lines performs O(1) lookup ops; invalid context args are rejected ONLY in content mode
   // and ignored in `files_with_matches` and `count` modes!
   const sparseMatchEvent = JSON.stringify({
@@ -1077,8 +1077,8 @@ await test('Grep Round 2 regressions: 200k-line multiline no RangeError, linear 
     afterContext: 1_000_000,
     stdoutTruncated: false,
   })
-  assert.ok(Date.now() - tSparse < 2_000, 'Round 4 P1-02: sparse -A 1_000_000 over 5,000 matches must not stall')
-  assert.ok(renderedSparse.contextLookupOps <= 10, `Round 4 P1-02: expected O(1) sparse lookup ops, got ${renderedSparse.contextLookupOps}`)
+  assert.ok(Date.now() - tSparse < 2_000, 'sparse -A 1_000_000 over 5,000 matches must not stall')
+  assert.ok(renderedSparse.contextLookupOps <= 10, `expected O(1) sparse lookup ops, got ${renderedSparse.contextLookupOps}`)
   await assert.rejects(
     call('Grep', { pattern: 'foo', path: onlyLine, output_mode: 'content', '-A': -1 }),
     /non-negative safe integer/i,
@@ -1091,7 +1091,7 @@ await test('Grep Round 2 regressions: 200k-line multiline no RangeError, linear 
     call('Grep', { pattern: 'foo', path: onlyLine, output_mode: 'content', context: Number.MAX_SAFE_INTEGER + 1 }),
     /non-negative safe integer/i,
   )
-  // Round 5 P2-01 / Round 6 R6-P3-01: Context args MUST be ignored in `count` and `files_with_matches`
+  // Context args MUST be ignored in `count` and `files_with_matches`
   // modes across negative, fractional, and unsafe-integer values, matching baseline results identically!
   const baselineCount = await call('Grep', { pattern: 'foo', path: onlyLine, output_mode: 'count' })
   const baselineFiles = await call('Grep', { pattern: 'foo', path: onlyLine, output_mode: 'files_with_matches' })
@@ -1104,20 +1104,20 @@ await test('Grep Round 2 regressions: 200k-line multiline no RangeError, linear 
     assert.deepEqual(fRes.filenames, baselineFiles.filenames)
   }
 
-  // Round 3 P1-01: Platform-independent count-mode `numMatches` aggregates total matches across all files (even when paginated)!
+  // Platform-independent count-mode `numMatches` aggregates total matches across all files (even when paginated)!
   const countDir = join(workspace, 'r2', 'counts')
   await mkdir(countDir, { recursive: true })
   await writeFile(join(countDir, 'a.txt'), 'COUNT_HIT\nCOUNT_HIT\n', 'utf8')
   await writeFile(join(countDir, 'b.txt'), 'COUNT_HIT\nCOUNT_HIT\nCOUNT_HIT\n', 'utf8')
   const countAll = await call('Grep', { pattern: 'COUNT_HIT', path: countDir, output_mode: 'count' })
   assert.equal(countAll.numFiles, 2)
-  assert.equal(countAll.numMatches, 5, 'Round 3 P1-01: count mode numMatches sums actual counts across all files')
+  assert.equal(countAll.numMatches, 5, 'count mode numMatches sums actual counts across all files')
   const countPaginated = await call('Grep', { pattern: 'COUNT_HIT', path: countDir, output_mode: 'count', head_limit: 1 })
   assert.equal(countPaginated.numFiles, 1)
-  assert.equal(countPaginated.numMatches, 5, 'Round 3 P1-01: count mode numMatches reports pre-page sum even with head_limit: 1')
+  assert.equal(countPaginated.numMatches, 5, 'count mode numMatches reports pre-page sum even with head_limit: 1')
   assert.equal(countPaginated.truncated, true)
 
-  // Round 5 P1-01 & P2-03 / Round 6 R6-P2-03 & R6-P2-04: Independent per-character-class
+  // Independent per-character-class
   // serialized card-budget proofs with prefix + maximality + well-formedness + presentationMeta
   // verification, an independently deadline-enforced child-process termination proof for
   // `'🚀'.repeat(32_768)`, AND exact 5-file aggregate budget verification!
@@ -1142,16 +1142,16 @@ await test('Grep Round 2 regressions: 200k-line multiline no RangeError, linear 
   ] as const) {
     const res = await call('Grep', { pattern, path: targetFile, output_mode: 'content' })
     assert.ok(Buffer.byteLength(res.content, 'utf8') <= MAX_GREP_MODEL_BYTES)
-    assert.equal(res.cardFiles.length, 1, `Round 6 R6-P2-03 (${label}): cardFiles must be non-empty`)
+    assert.equal(res.cardFiles.length, 1, `(${label}): cardFiles must be non-empty`)
     const retainedLine = res.cardFiles[0].matches[0].line as string
-    assert.ok(retainedLine.startsWith(prefix), `Round 6 R6-P2-03 (${label}): must retain original prefix ${prefix}`)
-    assert.ok(retainedLine.endsWith('…'), `Round 6 R6-P2-03 (${label}): clipped line ends with ellipsis`)
-    assert.equal(retainedLine.isWellFormed(), true, `Round 6 R6-P2-03 (${label}): well-formed UTF-16`)
-    assert.ok(!retainedLine.includes('\uFFFD'), `Round 6 R6-P2-03 (${label}): no replacement chars`)
+    assert.ok(retainedLine.startsWith(prefix), `(${label}): must retain original prefix ${prefix}`)
+    assert.ok(retainedLine.endsWith('…'), `(${label}): clipped line ends with ellipsis`)
+    assert.equal(retainedLine.isWellFormed(), true, `(${label}): well-formed UTF-16`)
+    assert.ok(!retainedLine.includes('\uFFFD'), `(${label}): no replacement chars`)
     const retainedPrefix = retainedLine.slice(0, -1)
-    assert.ok(originalLine.startsWith(retainedPrefix), `Round 6 R6-P2-03 (${label}): retained text is an exact prefix of original line`)
+    assert.ok(originalLine.startsWith(retainedPrefix), `(${label}): retained text is an exact prefix of original line`)
     const bytes = Buffer.byteLength(JSON.stringify(res.cardFiles), 'utf8')
-    assert.ok(bytes <= 128 * 1024, `Round 6 R6-P2-03 (${label}): serialized cardFiles must be <= 131072B, got ${bytes}`)
+    assert.ok(bytes <= 128 * 1024, `(${label}): serialized cardFiles must be <= 131072B, got ${bytes}`)
     // Maximality proof: adding the very next complete code point from originalLine would exceed 128 KiB!
     const nextCp = originalLine.codePointAt(retainedPrefix.length)
     assert.ok(nextCp !== undefined)
@@ -1159,16 +1159,16 @@ await test('Grep Round 2 regressions: 200k-line multiline no RangeError, linear 
     const extendedCard = [{ path: res.cardFiles[0].path, matches: [{ lineNumber: 1, line: `${retainedPrefix}${nextChar}…` }] }]
     assert.ok(
       Buffer.byteLength(JSON.stringify(extendedCard), 'utf8') > 128 * 1024,
-      `Round 6 R6-P2-03 (${label}): clipping must be maximal (1 more char would exceed 128 KiB)`,
+      `(${label}): clipping must be maximal (1 more char would exceed 128 KiB)`,
     )
     const meta = grepTool.output.presentationMeta({ pattern, output_mode: 'content' }, res)
-    assert.equal(meta?.shape, 'matches', `Round 6 R6-P2-03 (${label}): presentationMeta shape`)
+    assert.equal(meta?.shape, 'matches', `(${label}): presentationMeta shape`)
     assert.ok(Buffer.byteLength(JSON.stringify(meta), 'utf8') <= 64 * 1024)
-    assert.equal(meta.truncated, true, `Round 6 R6-P2-03 (${label}): 128 KiB match exceeds 64 KiB presentation budget -> truncated`)
-    assert.equal(meta.total, 1, `Round 6 R6-P2-03 (${label}): total reports 1 match truthfully`)
+    assert.equal(meta.truncated, true, `(${label}): 128 KiB match exceeds 64 KiB presentation budget -> truncated`)
+    assert.equal(meta.total, 1, `(${label}): total reports 1 match truthfully`)
   }
 
-  // Round 5 P1-01 & Round 6 R6-P2-04: Independently deadline-enforced child-process termination
+  // Independently deadline-enforced child-process termination
   // proof for `'🚀'.repeat(32_768)` (parent kills child with SIGKILL if synchronous loop stalls!)
   {
     const { spawn } = await import('node:child_process')
@@ -1194,7 +1194,7 @@ await test('Grep Round 2 regressions: 200k-line multiline no RangeError, linear 
       child.stderr.on('data', (c) => { err += String(c) })
       const deadlineTimer = setTimeout(() => {
         child.kill('SIGKILL')
-        rejectChild(new Error('Round 6 R6-P2-04: child exceeded independent 10s deadline (infinite loop regression!)'))
+        rejectChild(new Error('child exceeded independent 10s deadline (infinite loop regression!)'))
       }, 10_000)
       child.on('error', (e) => { clearTimeout(deadlineTimer); rejectChild(e) })
       child.on('close', (code) => {
@@ -1204,8 +1204,8 @@ await test('Grep Round 2 regressions: 200k-line multiline no RangeError, linear 
       })
     })
     const childSummary = JSON.parse(childOut) as { bytes: number; isWellFormed: boolean; hasReplacement: boolean; exactMatch: boolean }
-    assert.equal(childSummary.bytes, 128 * 1024, 'Round 6 R6-P2-04: child process verifies exact 131,072-byte rocket card')
-    assert.equal(childSummary.exactMatch, true, 'Round 6 R6-P2-04: child process verifies exact 32,754 rockets + ellipsis')
+    assert.equal(childSummary.bytes, 128 * 1024, 'child process verifies exact 131,072-byte rocket card')
+    assert.equal(childSummary.exactMatch, true, 'child process verifies exact 32,754 rockets + ellipsis')
     assert.equal(childSummary.isWellFormed, true)
     assert.equal(childSummary.hasReplacement, false)
   }
@@ -1213,15 +1213,15 @@ await test('Grep Round 2 regressions: 200k-line multiline no RangeError, linear 
   // Also keep full registered-tool end-to-end rocket verification!
   const rocketRes = await call('Grep', { pattern: '^🚀', path: rocketCardFile, output_mode: 'content' })
   const rocketBytes = Buffer.byteLength(JSON.stringify(rocketRes.cardFiles), 'utf8')
-  assert.equal(rocketBytes, 128 * 1024, 'Round 5 P1-01: serialized rocket cardFiles hits exact 131,072-byte cap')
+  assert.equal(rocketBytes, 128 * 1024, 'serialized rocket cardFiles hits exact 131,072-byte cap')
   const retainedRocket = rocketRes.cardFiles[0]?.matches[0]?.line as string
-  assert.equal(retainedRocket, `${'🚀'.repeat(32_754)}…`, 'Round 5 P1-01: retains exact 32,754 rockets + ellipsis without splitting surrogate pair')
-  assert.equal(retainedRocket.isWellFormed(), true, 'Round 5 P1-01: no unpaired UTF-16 surrogates')
+  assert.equal(retainedRocket, `${'🚀'.repeat(32_754)}…`, 'retains exact 32,754 rockets + ellipsis without splitting surrogate pair')
+  assert.equal(retainedRocket.isWellFormed(), true, 'no unpaired UTF-16 surrogates')
   assert.ok(!retainedRocket.includes('\uFFFD'))
   const rocketMeta = grepTool.output.presentationMeta({ pattern: '^🚀', output_mode: 'content' }, rocketRes)
   assert.ok(rocketMeta !== undefined && Buffer.byteLength(JSON.stringify(rocketMeta), 'utf8') <= 64 * 1024)
 
-  // Multi-file aggregate budget (Round 6 R6-P2-03): 5 files of 32,010B ASCII each cross 128 KiB
+  // Multi-file aggregate budget: 5 files of 32,010B ASCII each cross 128 KiB
   // together -> MUST retain all 5 files (4 complete + 1 clipped), hit EXACTLY 131,072 serialized bytes,
   // and produce bounded presentation metadata!
   const multiCardDir = join(workspace, 'r2', 'card-multi')
@@ -1231,20 +1231,20 @@ await test('Grep Round 2 regressions: 200k-line multiline no RangeError, linear 
     await writeFile(join(multiCardDir, `m${i}.txt`), `${multiFullLine}\n`, 'utf8')
   }
   const multiCardRes = await call('Grep', { pattern: 'MULTICARD_', path: multiCardDir, output_mode: 'content' })
-  assert.equal(multiCardRes.cardFiles.length, 5, 'Round 6 R6-P2-03: 5th file must be clipped into remaining budget, not dropped')
-  assert.equal(Buffer.byteLength(JSON.stringify(multiCardRes.cardFiles), 'utf8'), 128 * 1024, 'Round 6 R6-P2-03: 5-file ASCII aggregate hits exact 131,072B cap')
+  assert.equal(multiCardRes.cardFiles.length, 5, '5th file must be clipped into remaining budget, not dropped')
+  assert.equal(Buffer.byteLength(JSON.stringify(multiCardRes.cardFiles), 'utf8'), 128 * 1024, '5-file ASCII aggregate hits exact 131,072B cap')
   const completeMulti = multiCardRes.cardFiles.filter((f: any) => f.matches[0]?.line === multiFullLine)
   const clippedMulti = multiCardRes.cardFiles.filter((f: any) => f.matches[0]?.line !== multiFullLine && f.matches[0]?.line.startsWith('MULTICARD_') && f.matches[0]?.line.endsWith('…'))
-  assert.equal(completeMulti.length, 4, 'Round 6 R6-P2-03: exactly 4 complete files')
-  assert.equal(clippedMulti.length, 1, 'Round 6 R6-P2-03: exactly 1 clipped 5th file')
+  assert.equal(completeMulti.length, 4, 'exactly 4 complete files')
+  assert.equal(clippedMulti.length, 1, 'exactly 1 clipped 5th file')
   const multiMeta = grepTool.output.presentationMeta({ pattern: 'MULTICARD_', output_mode: 'content' }, multiCardRes)
   assert.equal(multiMeta?.shape, 'matches')
   assert.ok(Buffer.byteLength(JSON.stringify(multiMeta), 'utf8') <= 64 * 1024)
   assert.equal(multiMeta.truncated, true)
   assert.equal(multiMeta.total, 5)
-  assert.ok(multiMeta.files.length >= 1 && multiMeta.files[0].matches[0].line.startsWith('MULTICARD_'), 'Round 6 R6-P2-03: presentationMeta preserves meaningful 32 KiB file prefix inside 64 KiB cap')
+  assert.ok(multiMeta.files.length >= 1 && multiMeta.files[0].matches[0].line.startsWith('MULTICARD_'), 'presentationMeta preserves meaningful 32 KiB file prefix inside 64 KiB cap')
 
-  // P2-07: Two-line file where line 1 is > 200 KiB and line 2 is `HIT_visible`; selecting page 2
+  // Two-line file where line 1 is > 200 KiB and line 2 is `HIT_visible`; selecting page 2
   // (`offset: 1, head_limit: 1`) MUST still populate `cardFiles` and presentationMeta for `HIT_visible`!
   const pagedCardFile = join(workspace, 'r2', 'paged-card.txt')
   await writeFile(pagedCardFile, `HIT_${'x'.repeat(200_000)}\nHIT_visible\n`, 'utf8')
@@ -1255,7 +1255,7 @@ await test('Grep Round 2 regressions: 200k-line multiline no RangeError, linear 
     offset: 1,
     head_limit: 1,
   })
-  assert.equal(page2Card.cardFiles.length, 1, 'Round 4 P2-07: earlier page must not starve page 2 cardFiles')
+  assert.equal(page2Card.cardFiles.length, 1, 'earlier page must not starve page 2 cardFiles')
   assert.equal(page2Card.cardFiles[0]?.matches[0]?.line, 'HIT_visible')
   const page2Meta = grepTool.output.presentationMeta({ pattern: 'HIT_', output_mode: 'content', offset: 1, head_limit: 1 }, page2Card)
   assert.equal(page2Meta?.shape, 'matches')
@@ -1276,15 +1276,15 @@ await test('Grep Round 2 regressions: 200k-line multiline no RangeError, linear 
   assert.equal(fitPage.truncated, false)
   assert.ok(Buffer.byteLength(fitPage.filenames.join('\n'), 'utf8') <= MAX_GREP_MODEL_BYTES)
 
-  // Round 3 P2-09: Deterministic linear-time complexity proof for `countNewlinesMonotonic`.
+  // Deterministic linear-time complexity proof for `countNewlinesMonotonic`.
   const monoBuf = Buffer.from(`${'z'.repeat(100_000)}\n${'ab'.repeat(5_000)}`, 'utf8')
   const orderedStarts = Array.from({ length: 5_000 }, (_, i) => 100_001 + i * 2)
   const monoRes = countNewlinesMonotonic(monoBuf, orderedStarts)
   assert.equal(monoRes.lineOffsets.length, 5_000)
   assert.equal(monoRes.lineOffsets[0], 1)
-  assert.ok(monoRes.scannedBytes <= monoBuf.length, `Round 3 P2-09: scannedBytes (${monoRes.scannedBytes}) must be <= buffer length (${monoBuf.length})`)
+  assert.ok(monoRes.scannedBytes <= monoBuf.length, `scannedBytes (${monoRes.scannedBytes}) must be <= buffer length (${monoBuf.length})`)
 
-  // Round 3 P2-11: Raw ripgrep `data.lines.bytes` preserves exact byte offsets even with invalid UTF-8 before newline!
+  // Raw ripgrep `data.lines.bytes` preserves exact byte offsets even with invalid UTF-8 before newline!
   const invalidUtf8LineJson = JSON.stringify({
     type: 'match',
     data: {
@@ -1300,10 +1300,10 @@ await test('Grep Round 2 regressions: 200k-line multiline no RangeError, linear 
     { showLineNumbers: true, onlyMatching: true, groupContext: false },
   )
   assert.equal(parsedRawBytes.totalMatches, 1)
-  assert.equal(parsedRawBytes.records[0]?.renderedLines[0], 'bad-utf8.bin:2:a', 'Round 3 P2-11: byte offset 2 after 0xFF 0x0A resolves to line 2')
+  assert.equal(parsedRawBytes.records[0]?.renderedLines[0], 'bad-utf8.bin:2:a', 'byte offset 2 after 0xFF 0x0A resolves to line 2')
   assert.equal(parsedRawBytes.records[0]?.cardMatches[0]?.lineNumber, 2)
 
-  // Round 3 P2-10: Controlled shell spill rendering for `count` and `files_with_matches` modes
+  // Controlled shell spill rendering for `count` and `files_with_matches` modes
   // (0 surviving complete records, complete + incomplete trailing record, and near-20KB truncated capture).
   {
     const { Context } = await native('cordis')
@@ -1369,14 +1369,14 @@ await test('Grep Round 2 regressions: 200k-line multiline no RangeError, linear 
     assert.equal(filesZero.text, '… output truncated')
 
     // (d) files_with_matches mode: small complete + incomplete tail proves incomplete record filtering
-    // independently of the 20 KB model byte cap (Round 4 P2-06).
+    // independently of the 20 KB model byte cap.
     mockStdout = { text: 'ok.txt\0incomplete/tail', truncated: true }
     const filesSmallPartial = await runGrep({ pattern: 'x', output_mode: 'files_with_matches' })
     assert.deepEqual(filesSmallPartial.val.filenames, ['ok.txt'])
     assert.equal(filesSmallPartial.val.truncated, true)
     assert.equal(filesSmallPartial.text, 'ok.txt\n… output truncated')
 
-    // (e) files_with_matches mode: deterministic boundary regression (Round 4 P2-04) where the
+    // (e) files_with_matches mode: deterministic boundary regression where the
     // penultimate prefix is EXACTLY 19,984 bytes (> 19,979 old provisional budget!) and adding final
     // filename `x` yields 19,986 bytes (<= 20,000) -> every filename survives with `truncated: false`!
     // 200 entries of 99 bytes + 199 newlines = 19,999; 199 entries of 99 bytes + 198 newlines = 19,899;
@@ -1390,11 +1390,11 @@ await test('Grep Round 2 regressions: 200k-line multiline no RangeError, linear 
     assert.equal(Buffer.byteLength(exactBoundaryNames.join('\n'), 'utf8'), 19_986)
     mockStdout = { text: `${exactBoundaryNames.join('\0')}\0`, truncated: false }
     const filesExactFit = await runGrep({ pattern: 'x', output_mode: 'files_with_matches', head_limit: 0 })
-    assert.equal(filesExactFit.val.truncated, false, 'Round 4 P2-04: 19,986-byte fitting page must not prematurely truncate')
+    assert.equal(filesExactFit.val.truncated, false, '19,986-byte fitting page must not prematurely truncate')
     assert.deepEqual(filesExactFit.val.filenames, exactBoundaryNames)
     assert.equal(Buffer.byteLength(filesExactFit.text, 'utf8'), 19_986)
 
-    // (f) count mode: near-20 KB multibyte cut boundary (Round 5 P2-08):
+    // (f) count mode: near-20 KB multibyte cut boundary:
     // Available content before `\n… output truncated` (21B) is 19,979B.
     // Construct 199 records of 100B rendered (`r-NNN-<91 'a'>:2` = 99B + `\n` = 100B -> 19,900B total),
     // followed by record 200 whose 3-byte char `中` starts at exact byte 19,978 (`cut-<74 'b'>中end:2`,
@@ -1406,12 +1406,12 @@ await test('Grep Round 2 regressions: 200k-line multiline no RangeError, linear 
     mockStdout = { text: `${[...prefixCountRecs, boundaryRecRaw].join('\n')}\nincomplete/cut\x009`, truncated: true }
     const countNearCap = await runGrep({ pattern: 'x', output_mode: 'count', head_limit: 0 })
     assert.equal(countNearCap.val.truncated, true)
-    assert.equal(countNearCap.val.numFiles, 200, 'Round 5 P2-08: exact surviving file count')
-    assert.equal(countNearCap.val.numMatches, 400, 'Round 5 P2-08: summed count excludes trailing incomplete record')
+    assert.equal(countNearCap.val.numFiles, 200, 'exact surviving file count')
+    assert.equal(countNearCap.val.numMatches, 400, 'summed count excludes trailing incomplete record')
     assert.equal(
       countNearCap.text,
       `${expectedPrefixRendered}\ncut-${'b'.repeat(74)}\n… output truncated`,
-      'Round 5 P2-08: multibyte character at byte 19,978 is backed off cleanly without U+FFFD or losing earlier records',
+      'multibyte character at byte 19,978 is backed off cleanly without U+FFFD or losing earlier records',
     )
     assert.ok(Buffer.byteLength(countNearCap.text, 'utf8') <= MAX_GREP_MODEL_BYTES)
 
@@ -1424,7 +1424,7 @@ await test('Grep Round 2 regressions: 200k-line multiline no RangeError, linear 
     assert.ok(filesBig.text.endsWith('\n… output truncated'))
     assert.ok(Buffer.byteLength(filesBig.text, 'utf8') <= MAX_GREP_MODEL_BYTES)
 
-    // (h) Round 5 P2-09: Truncated JSON capture containing a leading context event whose match event was
+    // (h) Truncated JSON capture containing a leading context event whose match event was
     // cut off MUST NOT emit an orphaned context hunk or count a matching file!
     const orphanCtxOnly = [
       JSON.stringify({ type: 'begin', data: { path: { text: 'orphan.txt' } } }),
@@ -1433,8 +1433,8 @@ await test('Grep Round 2 regressions: 200k-line multiline no RangeError, linear 
     ].join('\n')
     mockStdout = { text: orphanCtxOnly, truncated: true }
     const orphanRes = await runGrep({ pattern: 'x', output_mode: 'content', context: 1 })
-    assert.equal(orphanRes.val.numMatches, 0, 'Round 5 P2-09: zero surviving matches')
-    assert.equal(orphanRes.val.numFiles, 0, 'Round 5 P2-09: orphaned context must not count as a matched file')
+    assert.equal(orphanRes.val.numMatches, 0, 'zero surviving matches')
+    assert.equal(orphanRes.val.numFiles, 0, 'orphaned context must not count as a matched file')
     assert.deepEqual(orphanRes.val.cardFiles, [])
     assert.equal(orphanRes.val.content, '… output truncated')
 
@@ -1454,9 +1454,9 @@ await test('Grep Round 2 regressions: 200k-line multiline no RangeError, linear 
     assert.equal(validThenOrphanRes.val.numFiles, 1)
     assert.ok(validThenOrphanRes.val.content.includes('good.txt-1-good-before'))
     assert.ok(validThenOrphanRes.val.content.includes('good.txt:2:good-match'))
-    assert.ok(!validThenOrphanRes.val.content.includes('cut-before'), 'Round 5 P2-09: orphaned trailing hunk is suppressed')
+    assert.ok(!validThenOrphanRes.val.content.includes('cut-before'), 'orphaned trailing hunk is suppressed')
 
-    // (i) Round 6 R6-P2-01: Same-file complete match -> following context -> truncated later match:
+    // (i) Same-file complete match -> following context -> truncated later match:
     //     - With `-B: 1, -A: 0`: line 2 belongs ONLY to the truncated line-3 match -> MUST be suppressed!
     //     - With `-B: 1, -A: 1`: line 2 is independently authorized by line 1's `-A: 1` -> MUST survive!
     const sameFileTruncated = [
@@ -1469,17 +1469,17 @@ await test('Grep Round 2 regressions: 200k-line multiline no RangeError, linear 
     const sameFileB1A0 = await runGrep({ pattern: 'HIT', output_mode: 'content', '-B': 1, '-A': 0 })
     assert.equal(sameFileB1A0.val.numMatches, 1)
     assert.equal(sameFileB1A0.val.numFiles, 1)
-    assert.equal(sameFileB1A0.val.content, 'example.txt:1:HIT\n… output truncated', 'Round 6 R6-P2-01: -B:1 -A:0 suppresses context belonging solely to truncated later match')
+    assert.equal(sameFileB1A0.val.content, 'example.txt:1:HIT\n… output truncated', '-B:1 -A:0 suppresses context belonging solely to truncated later match')
     assert.deepEqual(sameFileB1A0.val.cardFiles, [{ path: 'example.txt', matches: [{ lineNumber: 1, line: 'HIT' }] }])
 
     mockStdout = { text: sameFileTruncated, truncated: true }
     const sameFileB1A1 = await runGrep({ pattern: 'HIT', output_mode: 'content', '-B': 1, '-A': 1 })
     assert.equal(sameFileB1A1.val.numMatches, 1)
     assert.equal(sameFileB1A1.val.numFiles, 1)
-    assert.equal(sameFileB1A1.val.content, 'example.txt:1:HIT\nexample.txt-2-unrelated-before-next-match\n… output truncated', 'Round 6 R6-P2-01: -B:1 -A:1 preserves trailing context authorized by line 1 match')
+    assert.equal(sameFileB1A1.val.content, 'example.txt:1:HIT\nexample.txt-2-unrelated-before-next-match\n… output truncated', '-B:1 -A:1 preserves trailing context authorized by line 1 match')
     assert.deepEqual(sameFileB1A1.val.cardFiles, [{ path: 'example.txt', matches: [{ lineNumber: 1, line: 'HIT' }] }])
 
-    // (j) Round 7 R7-P2-01: Distinct non-UTF-8 POSIX filenames (`Yf8=` = 61 FF, `Yf4=` = 61 FE)
+    // (j) Distinct non-UTF-8 POSIX filenames (`Yf8=` = 61 FF, `Yf4=` = 61 FE)
     //     MUST NOT silently collapse under lossy U+FFFD decoding — reject explicitly with zero
     //     misleading canonical touches, while a valid UTF-8 filename containing literal U+FFFD
     //     continues to succeed cleanly!
@@ -1492,12 +1492,12 @@ await test('Grep Round 2 regressions: 200k-line multiline no RangeError, linear 
     await assert.rejects(
       runGrep({ pattern: 'HIT', output_mode: 'content' }),
       /filename that cannot be represented as UTF-8/u,
-      'Round 7 R7-P2-01: non-UTF-8 ripgrep path bytes reject explicitly instead of collapsing distinct files',
+      'non-UTF-8 ripgrep path bytes reject explicitly instead of collapsing distinct files',
     )
     assert.equal(
       toolsMod.zcodeFileTouches.touches(ma as never).size,
       touchesBeforeNonUtf8,
-      'Round 7 R7-P2-01: rejected non-UTF-8 paths record zero misleading touches',
+      'rejected non-UTF-8 paths record zero misleading touches',
     )
     // Valid UTF-8 filename with literal U+FFFD (EF BF BD) remains distinct and succeeds cleanly!
     const validLiteralReplacementJson = JSON.stringify({
@@ -1516,7 +1516,7 @@ await test('Grep Round 2 regressions: 200k-line multiline no RangeError, linear 
     assert.equal(validLiteralRes.val.content, 'a\uFFFD.txt:1:HIT')
   }
 
-  // P2-07: POSIX filenames containing embedded newlines stay intact in Glob, Grep files_with_matches, and Grep count.
+  // POSIX filenames containing embedded newlines stay intact in Glob, Grep files_with_matches, and Grep count.
   if (process.platform !== 'win32') {
     const nlDir = join(workspace, 'r2', 'nl')
     await mkdir(nlDir, { recursive: true })

@@ -329,7 +329,7 @@ test('a working-directory change after the read does not break restore policy', 
 })
 
 test('a partial read does not grant edit authority through restore', async (t) => {
-  const { host, session, agent, workspace, requests } = await setup(t)
+  const { host, session, agent, workspace } = await setup(t)
   let approvalCalls = 0
   host.provide('approval', {
     request: async () => {
@@ -350,7 +350,6 @@ test('a partial read does not grant edit authority through restore', async (t) =
   })
   assert.doesNotMatch(JSON.stringify(partial), /"isError":true/, 'the partial read itself failed')
 
-  const before = requests.length
   await (await compactionOf(host)).compactNow(agent, new AbortController().signal)
   await captureRequest(host, session)
   assert.equal(approvalCalls, 0, 'restore consulted the approval responder')

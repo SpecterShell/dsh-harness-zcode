@@ -132,7 +132,7 @@ await test('a preset switch re-links the same Agent scope and the mask follows i
   const zcodeSurface = await mount(zcode.ctx, surface, { allow: ['read'] })
 
   const plainKey = {}
-  const plain = await scope(host, plainKey, scoped => { scoped.tools.register(definition('plain_tool')) })
+  await scope(host, plainKey, scoped => { scoped.tools.register(definition('plain_tool')) })
 
   const agentKey = {}
   const agent = await scope(host, agentKey)

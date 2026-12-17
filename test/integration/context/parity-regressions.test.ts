@@ -166,27 +166,27 @@ test('compaction 3-failure breaker opens, recovers via cooldown or 16384-token g
   const growthRecovered = await compaction.compactIfNeeded(agent, 'pressure', new AbortController().signal)
   assert.ok(growthRecovered !== null, 'half-open probe triggers after >= 16384 token growth')
 
-  // Manual compactNow bypasses open breaker, and resets breaker ONLY on a successful non-null commit (P1-01).
+  // Manual compactNow bypasses open breaker, and resets breaker ONLY on a successful non-null commit.
   session.append('user/message', createUserMessage({ content: [{ type: 'text', text: 'extra '.repeat(500) }], source: { kind: 'user' } }), { surfaceOp: 'append' })
   model.queue.push({ text: 'bad x' }, { text: 'bad y' }, { text: 'bad z' })
   for (let i = 0; i < 3; i += 1) {
     await assert.rejects(compaction.compactIfNeeded(agent, 'pressure', new AbortController().signal))
   }
-  // P1-01 (failed manual): must NOT reset open breaker.
+  // (failed manual): must NOT reset open breaker.
   model.queue.push({ text: 'bad manual' })
   await assert.rejects(compaction.compactNow(agent, new AbortController().signal))
   const reqsAfterFailedManual = requests.length
-  assert.equal(await compaction.compactIfNeeded(agent, 'pressure', new AbortController().signal), null, 'P1-01: failed manual compactNow must keep breaker open')
+  assert.equal(await compaction.compactIfNeeded(agent, 'pressure', new AbortController().signal), null, 'failed manual compactNow must keep breaker open')
   assert.equal(requests.length, reqsAfterFailedManual)
 
-  // P1-01 (aborted manual): must NOT reset open breaker.
+  // (aborted manual): must NOT reset open breaker.
   const preAborted = new AbortController()
   preAborted.abort(new Error('manual aborted'))
   await assert.rejects(compaction.compactNow(agent, preAborted.signal))
-  assert.equal(await compaction.compactIfNeeded(agent, 'pressure', new AbortController().signal), null, 'P1-01: aborted manual compactNow must keep breaker open')
+  assert.equal(await compaction.compactIfNeeded(agent, 'pressure', new AbortController().signal), null, 'aborted manual compactNow must keep breaker open')
   assert.equal(requests.length, reqsAfterFailedManual)
 
-  // P1-01 (no-op manual returning null): must NOT reset open breaker.
+  // (no-op manual returning null): must NOT reset open breaker.
   const noopSession = await createSession(host, undefined, { meta: { cwd: workspace } })
   noopSession.append('request/header', { header: { config: { provider: 'fake', model: 'fake' }, cwd: workspace }, reason: 'initial' })
   noopSession.append('working-directory/change', { cwd: workspace })
@@ -209,7 +209,7 @@ test('compaction 3-failure breaker opens, recovers via cooldown or 16384-token g
   assert.equal(await compaction.compactNow(noopAgent, new AbortController().signal), null, 'no-op manual compactNow returns null')
   noopSession.append('user/message', createUserMessage({ content: [{ type: 'text', text: 'after-noop '.repeat(500) }], source: { kind: 'user' } }), { surfaceOp: 'append' })
   const reqsBeforeNoopCheck = requests.length
-  assert.equal(await compaction.compactIfNeeded(noopAgent, 'pressure', new AbortController().signal), null, 'P1-01: no-op manual compactNow must keep breaker open')
+  assert.equal(await compaction.compactIfNeeded(noopAgent, 'pressure', new AbortController().signal), null, 'no-op manual compactNow must keep breaker open')
   assert.equal(requests.length, reqsBeforeNoopCheck)
 
   // Successful manual compactNow DOES bypass and reset the open breaker, committing cleanly.
@@ -230,7 +230,7 @@ test('compaction 3-failure breaker opens, recovers via cooldown or 16384-token g
   }
   assert.ok(committedCheckpointText.includes('Manual override summary.'), 'committed session event contains summary')
 
-  // P1-02 / Round 3 P1-01: Active pre-step `modelSelection` (B) overrides historical `requestHeader()` (A)
+  // Active pre-step `modelSelection` (B) overrides historical `requestHeader()` (A)
   // during that pre-step ONLY, and does NOT leak to subsequent requests with newer request/header routes!
   const resolvedRoutes: Array<{ provider: string; model: string }> = []
   const origResolveInfo = host.llm.resolveModelInfo.bind(host.llm)
@@ -251,8 +251,8 @@ test('compaction 3-failure breaker opens, recovers via cooldown or 16384-token g
     { agent, signal: new AbortController().signal, modelSelection: { provider: 'fake', model: 'switched-b' } },
     async () => ({ kind: 'enter', messages: [] }),
   )
-  assert.equal(resolvedRoutes.at(-1)?.model, 'switched-b', 'P1-01: pre-step resolves switched-b metadata')
-  assert.equal(requests.at(-1).model, 'switched-b', 'P1-01: pre-step compaction uses active modelSelection B while requestHeader still reports A')
+  assert.equal(resolvedRoutes.at(-1)?.model, 'switched-b', 'pre-step resolves switched-b metadata')
+  assert.equal(requests.at(-1).model, 'switched-b', 'pre-step compaction uses active modelSelection B while requestHeader still reports A')
   assert.equal(session.requestHeader()?.config?.model, 'fake', 'historical request/header still reports A')
 
   // Immediately after pre-step completes, switching request/header to `route-c` with EQUAL window (100)
@@ -263,12 +263,12 @@ test('compaction 3-failure breaker opens, recovers via cooldown or 16384-token g
   model.queue.push({ text: '<analysis>route-c</analysis>\n<summary>Summarized via route-c.</summary>' })
   const afterPreStepRes = await compaction.compactIfNeeded(agent, 'pressure', new AbortController().signal)
   assert.ok(afterPreStepRes !== null)
-  assert.equal(resolvedRoutes.at(-1)?.model, 'route-c', 'P1-01: post-pre-step compaction must not reuse expired pre-step modelSelection')
-  assert.equal(requests.at(-1).model, 'route-c', 'P1-01: post-pre-step compaction targets newer recorded route-c')
+  assert.equal(resolvedRoutes.at(-1)?.model, 'route-c', 'post-pre-step compaction must not reuse expired pre-step modelSelection')
+  assert.equal(requests.at(-1).model, 'route-c', 'post-pre-step compaction targets newer recorded route-c')
   host.llm.resolveModelInfo = origResolveInfo
 
   // Trip breaker again on route-c (window 100) and verify route/model change resets immediately
-  // with EQUAL context window (100) AND across A -> B (below threshold) -> A (P1-07).
+  // with EQUAL context window (100) AND across A -> B (below threshold) -> A.
   session.append('user/message', createUserMessage({ content: [{ type: 'text', text: 'switch '.repeat(500) }], source: { kind: 'user' } }), { surfaceOp: 'append' })
   model.queue.push({ text: 'bad m1' }, { text: 'bad m2' }, { text: 'bad m3' })
   for (let i = 0; i < 3; i += 1) {
@@ -276,7 +276,7 @@ test('compaction 3-failure breaker opens, recovers via cooldown or 16384-token g
   }
   assert.equal(await compaction.compactIfNeeded(agent, 'pressure', new AbortController().signal), null)
 
-  // P2-09: Failed half-open probe after cooldown refreshes the cooldown timer.
+  // Failed half-open probe after cooldown refreshes the cooldown timer.
   clock += context.AUTOCOMPACT_BREAKER_COOLDOWN_MS
   model.queue.push({ text: '<analysis>missing summary block</analysis>' })
   const seqBeforeEmpty = session.seq
@@ -288,7 +288,7 @@ test('compaction 3-failure breaker opens, recovers via cooldown or 16384-token g
   assert.equal(await compaction.compactIfNeeded(agent, 'pressure', new AbortController().signal), null, 'failed probe refreshes cooldown')
   assert.equal(requests.length, reqsAfterFailedProbe)
 
-  // P1-07: Switch to larger-window model big-b (below threshold -> returns null), then switch back to exact route-c @ 100 before cooldown.
+  // Switch to larger-window model big-b (below threshold -> returns null), then switch back to exact route-c @ 100 before cooldown.
   model.contextWindow = 1_000_000
   session.append('request/header', { header: { config: { provider: 'fake', model: 'big-b' }, cwd: workspace }, reason: 'model-switch' })
   agent.options = { provider: 'fake', model: 'big-b' }
@@ -299,10 +299,10 @@ test('compaction 3-failure breaker opens, recovers via cooldown or 16384-token g
   agent.options = { provider: 'fake', model: 'route-c' }
   model.queue.push({ text: '<analysis>back-to-c</analysis>\n<summary>Reset after A->B->A.</summary>' })
   const backToA = await compaction.compactIfNeeded(agent, 'pressure', new AbortController().signal)
-  assert.ok(backToA !== null, 'P1-07: A -> B (below threshold) -> A must clear A open breaker')
+  assert.ok(backToA !== null, 'A -> B (below threshold) -> A must clear A open breaker')
   assert.equal(requests.at(-1).model, 'route-c')
 
-  // P1-08: Automatic compaction (pressure AND context-overflow) declines when restored-file cost makes
+  // Automatic compaction (pressure AND context-overflow) declines when restored-file cost makes
   // host-estimated replacement tokens >= shadowed tokens.
   const hugeRestored = join(workspace, 'restored-cost.ts')
   await writeFile(hugeRestored, 'export const payload = "' + 'z'.repeat(12_000) + '";\n', 'utf8')
@@ -318,18 +318,18 @@ test('compaction 3-failure breaker opens, recovers via cooldown or 16384-token g
     { text: '<summary>Short summary on overflow with huge restored file.</summary>' },
   )
   const declinedPressure = await compaction.compactIfNeeded(agent, 'pressure', new AbortController().signal)
-  assert.equal(declinedPressure, null, 'P1-08: pressure compaction declines when summary + restored files >= shadowed')
+  assert.equal(declinedPressure, null, 'pressure compaction declines when summary + restored files >= shadowed')
   assert.equal(session.seq, seqBeforeNoShrink)
   assert.deepEqual(session.deriveMessages(), surfaceBeforeNoShrink)
 
   // Clear declined guard via window change, then verify context-overflow ALSO enforces no-shrink.
   model.contextWindow = 120
   const declinedOverflow = await compaction.compactIfNeeded(agent, 'context-overflow', new AbortController().signal)
-  assert.equal(declinedOverflow, null, 'P1-08: context-overflow compaction declines when summary + restored files >= shadowed')
+  assert.equal(declinedOverflow, null, 'context-overflow compaction declines when summary + restored files >= shadowed')
   assert.equal(session.seq, seqBeforeNoShrink)
   await unlink(hugeRestored)
 
-  // P2-09: Provider-side aborted finish (without caller signal aborted) does NOT count toward breaker failures.
+  // Provider-side aborted finish (without caller signal aborted) does NOT count toward breaker failures.
   const origStream = model.stream.bind(model)
   let abortMode = true
   model.stream = async function* (req: HostValue) {
@@ -347,7 +347,7 @@ test('compaction 3-failure breaker opens, recovers via cooldown or 16384-token g
   abortMode = false
   model.queue.push({ text: '<summary>Succeeded immediately after 4 provider aborts.</summary>' })
   const afterAborts = await compaction.compactIfNeeded(agent, 'pressure', new AbortController().signal)
-  assert.ok(afterAborts !== null, 'P2-09: provider-side aborts must not trip the circuit breaker')
+  assert.ok(afterAborts !== null, 'provider-side aborts must not trip the circuit breaker')
 })
 
 test('microcompaction preserves changed messages, ignores auxiliary streams, discards mismatched signals, clears multi-block text, skips error/media', async (t) => {
@@ -404,7 +404,7 @@ test('microcompaction preserves changed messages, ignores auxiliary streams, dis
       isError: true,
     }),
   }, { surfaceOp: 'append' })
-  // Append an actual image tool result (P2-13) and verify it is never cleared.
+  // Append an actual image tool result and verify it is never cleared.
   session.append('tool/result', {
     turn: 1,
     step: 9,
@@ -469,7 +469,7 @@ test('microcompaction preserves changed messages, ignores auxiliary streams, dis
   assert.ok(imgMsg.content.some((b: HostValue) => b.type === 'image'), 'image tool result is never cleared')
   assert.ok(imgMsg.content[0].text.startsWith('img-meta '), 'text beside image block is never cleared')
 
-  // P1-06: Real agent/request hook with signal A followed by different agent/request with signal B
+  // Real agent/request hook with signal A followed by different agent/request with signal B
   // MUST discard A's pending projection instead of rebinding it to B.
   const sigA = new AbortController().signal
   const sigB = new AbortController().signal
@@ -485,10 +485,10 @@ test('microcompaction preserves changed messages, ignores auxiliary streams, dis
   })
   assert.ok(
     !JSON.stringify(requests.at(-1).messages).includes(context.MICROCOMPACT_CLEARED_TEXT),
-    'P1-06: second agent/request with different signal B must discard signal A pending microcompaction, never rebind it',
+    'second agent/request with different signal B must discard signal A pending microcompaction, never rebind it',
   )
 
-  // P2-01: Two consecutive primary requests with distinct signals where second staging passes NO explicit signal.
+  // Two consecutive primary requests with distinct signals where second staging passes NO explicit signal.
   // Because primary llm/stream clears `activeSignals` for the consumed request, the second staging MUST NOT
   // bind to the first request's signal and MUST apply to the second request's signal.
   const sig1 = new AbortController().signal
@@ -516,10 +516,10 @@ test('microcompaction preserves changed messages, ignores auxiliary streams, dis
   })
   assert.ok(
     JSON.stringify(requests.at(-1).messages).includes(context.MICROCOMPACT_CLEARED_TEXT),
-    'P2-01: second un-signaled staging after consumed primary request must apply to sig2 instead of binding to stale sig1',
+    'second un-signaled staging after consumed primary request must apply to sig2 instead of binding to stale sig1',
   )
 
-  // P2-01: Actual AbortController.abort() cleanup discards pending projection before any stream runs.
+  // Actual AbortController.abort() cleanup discards pending projection before any stream runs.
   let observedAfterAbort: unknown[] | undefined
   host.on('llm/stream', (options: HostValue, next: (o: HostValue) => AsyncIterable<HostValue>) => {
     observedAfterAbort = options.messages
@@ -539,10 +539,10 @@ test('microcompaction preserves changed messages, ignores auxiliary streams, dis
   assert.ok(observedAfterAbort !== undefined)
   assert.ok(
     !JSON.stringify(observedAfterAbort).includes(context.MICROCOMPACT_CLEARED_TEXT),
-    'P2-01: AbortController.abort() cleans up staged microcompaction immediately',
+    'AbortController.abort() cleans up staged microcompaction immediately',
   )
 
-  // Round 4 P2-10: Pre-aborted signal MUST report `{ applied: false, cleared: 0, tokensSaved: 0 }`,
+  // Pre-aborted signal MUST report `{ applied: false, cleared: 0, tokensSaved: 0 }`,
   // leave zero pending projection, and allow the following un-aborted request to stage normally!
   const preAborted = new AbortController()
   preAborted.abort(new Error('already-aborted'))
@@ -554,7 +554,7 @@ test('microcompaction preserves changed messages, ignores auxiliary streams, dis
   assert.deepEqual(
     preAbortedRes,
     { applied: false, cleared: 0, tokensSaved: 0 },
-    'Round 4 P2-10: pre-aborted microcompaction must report zero savings and not stage',
+    'pre-aborted microcompaction must report zero savings and not stage',
   )
   const freshSig = new AbortController().signal
   await drain({
@@ -567,14 +567,14 @@ test('microcompaction preserves changed messages, ignores auxiliary streams, dis
   })
   assert.ok(
     !JSON.stringify(requests.at(-1).messages).includes(context.MICROCOMPACT_CLEARED_TEXT),
-    'Round 4 P2-10: pre-aborted call left no pending replacement',
+    'pre-aborted call left no pending replacement',
   )
   const afterPreAbortRes = host.microcompaction.compactIfNeeded(agent, {
     estimatedTokens: 900,
     contextWindow: 1000,
     signal: freshSig,
   })
-  assert.equal(afterPreAbortRes.applied, true, 'Round 4 P2-10: subsequent un-aborted call stages cleanly')
+  assert.equal(afterPreAbortRes.applied, true, 'subsequent un-aborted call stages cleanly')
   await drain({
     provider: 'fake',
     model: 'fake',
@@ -585,14 +585,14 @@ test('microcompaction preserves changed messages, ignores auxiliary streams, dis
   })
   assert.ok(JSON.stringify(requests.at(-1).messages).includes(context.MICROCOMPACT_CLEARED_TEXT))
 
-  // Round 5 P2-08 / Round 6 P2-03: Captured `agent/request` signal that is pre-aborted OR aborts
+  // Captured `agent/request` signal that is pre-aborted OR aborts
   // before an UNSIGNALED `compactIfNeeded()` call MUST report zero savings AND leave zero pending
   // projection — verified by dispatching a fresh primary stream WITHOUT restaging first!
   const reqPreAborted = new AbortController()
   reqPreAborted.abort(new Error('pre-aborted-req'))
   await host.waterfall('agent/request', { agent, turn: 4, step: 1, signal: reqPreAborted.signal }, async () => undefined)
   const unsignaledPreAborted = host.microcompaction.compactIfNeeded(agent, { estimatedTokens: 900, contextWindow: 1000 })
-  assert.deepEqual(unsignaledPreAborted, { applied: false, cleared: 0, tokensSaved: 0 }, 'Round 5 P2-08: pre-aborted captured agent/request signal rejects unsignaled staging')
+  assert.deepEqual(unsignaledPreAborted, { applied: false, cleared: 0, tokensSaved: 0 }, 'pre-aborted captured agent/request signal rejects unsignaled staging')
   await drain({
     provider: 'fake',
     model: 'fake',
@@ -602,14 +602,14 @@ test('microcompaction preserves changed messages, ignores auxiliary streams, dis
     signal: new AbortController().signal,
   })
   const afterPreAbortedStream = JSON.stringify(requests.at(-1).messages)
-  assert.ok(!afterPreAbortedStream.includes(context.MICROCOMPACT_CLEARED_TEXT), 'Round 6 P2-03: pre-aborted unsignaled attempt left zero pending projection')
-  assert.ok(afterPreAbortedStream.includes('block1') && afterPreAbortedStream.includes('block2'), 'Round 6 P2-03: both original text blocks remain verbatim')
+  assert.ok(!afterPreAbortedStream.includes(context.MICROCOMPACT_CLEARED_TEXT), 'pre-aborted unsignaled attempt left zero pending projection')
+  assert.ok(afterPreAbortedStream.includes('block1') && afterPreAbortedStream.includes('block2'), 'both original text blocks remain verbatim')
 
   const reqAbortMid = new AbortController()
   await host.waterfall('agent/request', { agent, turn: 4, step: 2, signal: reqAbortMid.signal }, async () => undefined)
   reqAbortMid.abort(new Error('aborted-before-staging'))
   const unsignaledMidAborted = host.microcompaction.compactIfNeeded(agent, { estimatedTokens: 900, contextWindow: 1000 })
-  assert.deepEqual(unsignaledMidAborted, { applied: false, cleared: 0, tokensSaved: 0 }, 'Round 5 P2-08: captured agent/request signal aborted before staging rejects unsignaled staging')
+  assert.deepEqual(unsignaledMidAborted, { applied: false, cleared: 0, tokensSaved: 0 }, 'captured agent/request signal aborted before staging rejects unsignaled staging')
   await drain({
     provider: 'fake',
     model: 'fake',
@@ -619,8 +619,8 @@ test('microcompaction preserves changed messages, ignores auxiliary streams, dis
     signal: new AbortController().signal,
   })
   const afterMidAbortedStream = JSON.stringify(requests.at(-1).messages)
-  assert.ok(!afterMidAbortedStream.includes(context.MICROCOMPACT_CLEARED_TEXT), 'Round 6 P2-03: mid-aborted unsignaled attempt left zero pending projection')
-  assert.ok(afterMidAbortedStream.includes('block1') && afterMidAbortedStream.includes('block2'), 'Round 6 P2-03: both original text blocks remain verbatim after mid-abort')
+  assert.ok(!afterMidAbortedStream.includes(context.MICROCOMPACT_CLEARED_TEXT), 'mid-aborted unsignaled attempt left zero pending projection')
+  assert.ok(afterMidAbortedStream.includes('block1') && afterMidAbortedStream.includes('block2'), 'both original text blocks remain verbatim after mid-abort')
 
   // Independent next request replaces the aborted signal cleanly and stages normally.
   const nextCleanSig = new AbortController().signal
@@ -637,7 +637,7 @@ test('microcompaction preserves changed messages, ignores auxiliary streams, dis
   })
   assert.ok(JSON.stringify(requests.at(-1).messages).includes(context.MICROCOMPACT_CLEARED_TEXT))
 
-  // P2-02 / Round 3 P2-01: Parallel tool results from one assistant message stay in the same group
+  // Parallel tool results from one assistant message stay in the same group
   // even with an intervening reminder. Use 2,000-char results (~500 tokens each > 256-token savings gate!)
   // so a broken adjacency-based grouper would clear par-a at 5 genuine groups and deterministically FAIL.
   const parSession = await createSession(host, undefined, { meta: { cwd: workspace } })
@@ -691,7 +691,7 @@ test('microcompaction preserves changed messages, ignores auxiliary streams, dis
     parAgent,
     { estimatedTokens: 900, contextWindow: 1000, signal: new AbortController().signal },
   )
-  assert.equal(parRes5.applied, false, 'P2-01: 5 genuine groups (with >256-token parallel results) must clear 0')
+  assert.equal(parRes5.applied, false, '5 genuine groups (with >256-token parallel results) must clear 0')
   assert.equal(parRes5.cleared, 0)
 
   // Now add a 6th genuine group -> BOTH par-a and par-b from the oldest parallel group must clear together,
@@ -716,8 +716,8 @@ test('microcompaction preserves changed messages, ignores auxiliary streams, dis
     parAgent,
     { estimatedTokens: 900, contextWindow: 1000, signal: parSig6 },
   )
-  assert.equal(parRes6.applied, true, 'P2-01: 6 genuine groups clears the oldest parallel group')
-  assert.equal(parRes6.cleared, 2, 'P2-01: both par-a and par-b clear together as one group')
+  assert.equal(parRes6.applied, true, '6 genuine groups clears the oldest parallel group')
+  assert.equal(parRes6.cleared, 2, 'both par-a and par-b clear together as one group')
   await drain({
     provider: 'fake',
     model: 'fake',
@@ -732,7 +732,7 @@ test('microcompaction preserves changed messages, ignores auxiliary streams, dis
   assert.ok(JSON.stringify(sentPar6).includes('intervening reminder between parallel results'), 'intervening reminder survives intact')
 })
 
-test('P2-03: no-shrink guard isolates real Read restored-file cost on both pressure and context-overflow', async (t) => {
+test('no-shrink guard isolates real Read restored-file cost on both pressure and context-overflow', async (t) => {
   const { ToolsService } = await native('dsh-tools')
   const executor = await native('dsh-tool-registry-native')
   const { LocalSubprocessRuntime } = await native('dsh-subprocess-local')
@@ -785,7 +785,7 @@ test('P2-03: no-shrink guard isolates real Read restored-file cost on both press
   const reqsBefore1 = requests.length
   const okWithout = await host.compaction.compactIfNeeded(agentWithout, 'pressure', new AbortController().signal)
   assert.equal(requests.length, reqsBefore1 + 1, 'maintenance request issued without file')
-  assert.ok(okWithout !== null, 'P2-03: compaction succeeds when summary alone shrinks original surface')
+  assert.ok(okWithout !== null, 'compaction succeeds when summary alone shrinks original surface')
 
   // 2) WITH real authorized Read of restoreFile: summary + restored (~2,560 tok) >= original (~625 tok) -> DECLINED on BOTH pressure & overflow!
   const agentWith = await makeControlledAgent()
@@ -805,7 +805,7 @@ test('P2-03: no-shrink guard isolates real Read restored-file cost on both press
   const reqsBefore2 = requests.length
   const declinedPressure = await host.compaction.compactIfNeeded(agentWith, 'pressure', new AbortController().signal)
   assert.equal(requests.length, reqsBefore2 + 1, 'maintenance request issued on pressure with restored file')
-  assert.equal(declinedPressure, null, 'P2-03: pressure compaction declines because real Read restored file breaks shrink guard')
+  assert.equal(declinedPressure, null, 'pressure compaction declines because real Read restored file breaks shrink guard')
   assert.equal(agentWith.session.seq, seqBefore)
   assert.deepEqual(agentWith.session.deriveMessages(), surfaceBefore)
 
@@ -815,10 +815,10 @@ test('P2-03: no-shrink guard isolates real Read restored-file cost on both press
   const reqsBefore3 = requests.length
   const declinedOverflow = await host.compaction.compactIfNeeded(agentWith, 'context-overflow', new AbortController().signal)
   assert.equal(requests.length, reqsBefore3 + 1, 'maintenance request issued on context-overflow with restored file')
-  assert.equal(declinedOverflow, null, 'P2-03: context-overflow compaction declines because real Read restored file breaks shrink guard')
+  assert.equal(declinedOverflow, null, 'context-overflow compaction declines because real Read restored file breaks shrink guard')
   assert.equal(agentWith.session.seq, seqBefore)
 
-  // Round 3 P2-03 / Round 4 P2-03: Comparable no-shrink fallback when tokenMeter is absent OR partially populated!
+  // Comparable no-shrink fallback when tokenMeter is absent OR partially populated!
   const noMeterHost = new Context() as HostValue
   t.after(() => noMeterHost.fiber.dispose())
   await mountSessions(noMeterHost)
@@ -833,7 +833,7 @@ test('P2-03: no-shrink guard isolates real Read restored-file cost on both press
   applyCompaction(noMeterHost, { settings: () => ({ enabled: true, threshold: 0.5 }) } as any)
   const nmSession = await createSession(noMeterHost, undefined, { meta: { cwd: workspace } })
   nmSession.append('request/header', { header: { config: { provider: 'fake', model: 'fake' }, cwd: workspace }, reason: 'initial' })
-  // Near-boundary case (Round 5 P2-03): derive original length from the FULLY WRAPPED replacement
+  // Near-boundary case: derive original length from the FULLY WRAPPED replacement
   // (`buildCompactSummaryMessage(formatCompactSummary(response))`) minus 8 bytes so:
   //   - normalized original cost < wrapped replacement cost (must DECLINE)
   //   - serialized JSON.stringify(originalMsg) cost > wrapped replacement cost (old buggy code would have ACCEPTED!)
@@ -851,15 +851,15 @@ test('P2-03: no-shrink guard isolates real Read restored-file cost on both press
   noMeterModel.queue.push({ text: boundaryResponse })
   const nmDeclined = await noMeterHost.compaction.compactIfNeeded(nmAgent, 'context-overflow', new AbortController().signal)
   assert.equal(noMeterReqs.length, 1)
-  assert.equal(nmDeclined, null, 'Round 5 P2-03: near-boundary wrapped expansion (+8B) must be declined under uniform projection without JSON-envelope skew')
+  assert.equal(nmDeclined, null, 'near-boundary wrapped expansion (+8B) must be declined under uniform projection without JSON-envelope skew')
   assert.equal(nmSession.seq, nmSeqBefore)
-  assert.deepEqual(nmSession.deriveMessages(), nmSurfaceBefore, 'Round 6 P3-01: declined fallback compaction leaves surface untouched')
+  assert.deepEqual(nmSession.deriveMessages(), nmSurfaceBefore, 'declined fallback compaction leaves surface untouched')
 
   // Genuine shrink control when tokenMeter is absent: long original (2000B) -> concise summary (20B) SUCCEEDS!
   nmSession.append('user/message', createUserMessage({ content: [{ type: 'text', text: 'x'.repeat(2_000) }], source: { kind: 'user' } }), { surfaceOp: 'append' })
   noMeterModel.queue.push({ text: '<summary>concise summary</summary>' })
   const nmShrunk = await noMeterHost.compaction.compactIfNeeded(nmAgent, 'context-overflow', new AbortController().signal)
-  assert.ok(nmShrunk !== null, 'Round 4 P2-03: genuine shrink succeeds under uniform fallback pricing')
+  assert.ok(nmShrunk !== null, 'genuine shrink succeeds under uniform fallback pricing')
 
   // Partially populated tokenMeter (first selected node priced=5, second node unpriced/missing=0):
   // fallback computes comparable pricing across ALL selected nodes so a genuine shrink is NOT falsely declined!
@@ -878,7 +878,7 @@ test('P2-03: no-shrink guard isolates real Read restored-file cost on both press
   try {
     model.queue.push({ text: '<summary>short valid summary</summary>' })
     const partialRes = await host.compaction.compactIfNeeded(partialAgent, 'pressure', new AbortController().signal)
-    assert.ok(partialRes !== null, 'Round 4 P2-03: partially populated tokenMeter falls back to uniform pricing so genuine shrink succeeds')
+    assert.ok(partialRes !== null, 'partially populated tokenMeter falls back to uniform pricing so genuine shrink succeeds')
   } finally {
     host.tokenMeter.measure = origMeasure
   }
@@ -943,7 +943,7 @@ test('extraction survives compaction + later skipped turn, initializes restored 
 
   const facts1 = await readFile(join(workspace, '.zcode/memory/FACTS.md'), 'utf8')
   assert.match(facts1, /Turn A fact survived compaction/, 'Turn 1 survived compaction and later skipped Turn 2')
-  // P2-13: Verify the actual extraction prompt contained Turn 1 text and excluded skipped Turn 2 text!
+  // Verify the actual extraction prompt contained Turn 1 text and excluded skipped Turn 2 text!
   const turn1Prompt = JSON.stringify(requests.at(-1).messages)
   assert.ok(turn1Prompt.includes('always run pnpm typecheck before commit'), 'extraction prompt must contain recovered Turn 1')
   assert.ok(!turn1Prompt.includes('ok thanks'), 'extraction prompt must exclude skipped Turn 2')
@@ -998,7 +998,7 @@ test('extraction survives compaction + later skipped turn, initializes restored 
   session.append('user/message', createUserMessage({ content: [{ type: 'text', text: 'please record our latest deployment convention' }], source: { kind: 'user' } }), { surfaceOp: 'append' })
   session.append('turn/end', { turn: 5 })
   await fire('agent/turn-stopping', { agent, turn: 5, signal: sig })
-  // Round 5 P2-07: Extract the exact existing-facts deduplication section and assert EXACT equality
+  // Extract the exact existing-facts deduplication section and assert EXACT equality
   // with the 230 newest contiguous 71-byte lines (`0170`..`0399` = 16,330B <= 16,384B < 231*71 = 16,401B),
   // AND assert complete on-disk preservation via `mergedOnDisk.startsWith(oldLines)`!
   const sentUserText = (requests.at(-1).messages as HostValue[])
@@ -1006,29 +1006,29 @@ test('extraction survives compaction + later skipped turn, initializes restored 
     .flatMap((m) => (m.content ?? []).map((b: HostValue) => b.text ?? ''))
     .join('\n')
   const factsMarkerStart = sentUserText.indexOf('- Historical fact number ')
-  assert.ok(factsMarkerStart >= 0, 'Round 5 P2-07: existing facts section must be present in extraction prompt')
+  assert.ok(factsMarkerStart >= 0, 'existing facts section must be present in extraction prompt')
   const factsMarkerEnd = sentUserText.indexOf('\n\n', factsMarkerStart)
   const factsSection = sentUserText.slice(factsMarkerStart, factsMarkerEnd > 0 ? factsMarkerEnd : undefined)
   const expectedTailFacts = `${Array.from({ length: 230 }, (_, i) => `- Historical fact number ${String(170 + i).padStart(4, '0')} ${'p'.repeat(40)}`).join('\n')}\n`
-  assert.equal(factsSection, expectedTailFacts, 'Round 5 P2-07: prompt existingFacts must match exact 230 newest contiguous lines (0170..0399)')
+  assert.equal(factsSection, expectedTailFacts, 'prompt existingFacts must match exact 230 newest contiguous lines (0170..0399)')
   assert.equal(Buffer.byteLength(factsSection, 'utf8'), 16_330)
   // Direct unit proof of `tailLinesWithinBytes` with 2-of-3 multibyte lines fitting cleanly.
   const multiTailInput = '- 旧行一\n- 中文事实二🚀\n- 中文事实三🚀\n'
   const line2Bytes = Buffer.byteLength('- 中文事实二🚀\n', 'utf8')
   const line3Bytes = Buffer.byteLength('- 中文事实三🚀\n', 'utf8')
-  assert.equal(tailLinesWithinBytes(multiTailInput, line2Bytes + line3Bytes), '- 中文事实二🚀\n- 中文事实三🚀\n', 'Round 5 P2-07: retains 2 of 3 multibyte lines')
+  assert.equal(tailLinesWithinBytes(multiTailInput, line2Bytes + line3Bytes), '- 中文事实二🚀\n- 中文事实三🚀\n', 'retains 2 of 3 multibyte lines')
   assert.equal(tailLinesWithinBytes(multiTailInput, line3Bytes), '- 中文事实三🚀\n')
   assert.equal(tailLinesWithinBytes(multiTailInput, line3Bytes - 1), '', 'never splits a multibyte line')
   const mergedOnDisk = await readFile(join(workspace, '.zcode/memory/FACTS.md'), 'utf8')
-  assert.ok(mergedOnDisk.startsWith(oldLines), 'Round 5 P2-07: complete original on-disk FACTS.md must be preserved byte-for-byte')
+  assert.ok(mergedOnDisk.startsWith(oldLines), 'complete original on-disk FACTS.md must be preserved byte-for-byte')
   assert.equal((mergedOnDisk.match(/Fact with large existing facts\./gu) ?? []).length, 1, 'new fact is appended exactly once')
 
-  // Round 7 P2-05 & Round 8 P3-02: Existing FACTS.md with CRLF line endings, trailing whitespace,
+  // Existing FACTS.md with CRLF line endings, trailing whitespace,
   // and trailing blank lines MUST be preserved byte-for-byte BOTH in `mergeMemoryFacts()` AND
   // end-to-end through the host filesystem read/write pipeline!
   const nonCanonicalFacts = '- Existing CRLF fact one.  \r\n- Existing CRLF fact two.\t \r\n\r\n'
   const mergedNonCanonical = context.mergeMemoryFacts(nonCanonicalFacts, '- Brand new appended fact.')
-  assert.ok(mergedNonCanonical.startsWith(nonCanonicalFacts), 'Round 7 P2-05: CRLF + trailing spaces + trailing blank lines preserved byte-for-byte')
+  assert.ok(mergedNonCanonical.startsWith(nonCanonicalFacts), 'CRLF + trailing spaces + trailing blank lines preserved byte-for-byte')
   assert.equal(mergedNonCanonical, `${nonCanonicalFacts}- Brand new appended fact.\r\n`)
   // Duplicate fact against CRLF/whitespace file returns original bytes untouched!
   assert.equal(context.mergeMemoryFacts(nonCanonicalFacts, '- Existing CRLF fact one.'), nonCanonicalFacts)
@@ -1043,7 +1043,7 @@ test('extraction survives compaction + later skipped turn, initializes restored 
   assert.equal(
     rereadNonCanonical,
     `${nonCanonicalFacts}- End-to-end CRLF fact.\r\n`,
-    'Round 8 P3-02: end-to-end filesystem read/write preserves CRLF, trailing whitespace, and trailing blank lines byte-for-byte',
+    'end-to-end filesystem read/write preserves CRLF, trailing whitespace, and trailing blank lines byte-for-byte',
   )
 
   // 4) Cold restoration via Session.fromData(..., { mode: 'restore' }) starts cursor after session/end-seed,
@@ -1067,7 +1067,7 @@ test('extraction survives compaction + later skipped turn, initializes restored 
   assert.equal(requests.length, reqBeforeRestore + 1, 'restored session extracts newly completed post-restore turn')
   assert.ok(JSON.stringify(requests.at(-1).messages).includes('POST_RESTORE_NEW_TURN'))
 
-  // 5) P2-13: Sandboxed denial actually invokes extraction under read-only policy against an uncreated memory dir
+  // 5) Sandboxed denial actually invokes extraction under read-only policy against an uncreated memory dir
   //    and proves no unauthorized parent directory is created.
   const roWorkspace = await temporary(t)
   const roSession = await createSession(host, undefined, { meta: { cwd: roWorkspace } })
@@ -1087,12 +1087,12 @@ test('extraction survives compaction + later skipped turn, initializes restored 
   model.queue.length = 0
   model.queue.push({ text: '- Should never be written under read-only policy.' })
   await fire('agent/turn-stopping', { agent: roAgent, turn: 1, signal: sig })
-  assert.equal(requests.length, reqBeforeReadOnly, 'Round 8 P3-05: read-only extraction must issue zero model requests')
+  assert.equal(requests.length, reqBeforeReadOnly, 'read-only extraction must issue zero model requests')
   assert.equal(existsSync(join(roWorkspace, '.zcode')), false, 'read-only extraction denial must never create .zcode/memory parent directories')
   model.queue.length = 0
   host.sandboxPolicy.resolve = origResolvePolicy
 
-  // 6) P1-03: Failed agent turn (agent/error) stays excluded on a later successful turn.
+  // 6) Failed agent turn (agent/error) stays excluded on a later successful turn.
   const failTurnSession = await createSession(host, undefined, { meta: { cwd: workspace } })
   failTurnSession.append('request/header', { header: { config: { provider: 'fake', model: 'fake' } }, reason: 'initial' })
   sandbox.setSandboxMode(failTurnSession, 'workspace-write')
@@ -1111,11 +1111,11 @@ test('extraction survives compaction + later skipped turn, initializes restored 
   model.queue.push({ text: '- Fact from valid Turn B only.' })
   await fire('agent/turn-stopping', { agent: failAgent, turn: 2, signal: sig })
   const afterFailPrompt = JSON.stringify(requests.at(-1).messages)
-  assert.ok(!afterFailPrompt.includes('SECRET_FAILED_TURN_A'), 'P1-03: failed Turn A must remain excluded on later successful Turn B')
+  assert.ok(!afterFailPrompt.includes('SECRET_FAILED_TURN_A'), 'failed Turn A must remain excluded on later successful Turn B')
   assert.ok(afterFailPrompt.includes('VALID_SUCCEEDED_TURN_B'), 'Turn B reaches extraction model')
   assert.match(await readFile(join(workspace, '.zcode/memory/FACTS.md'), 'utf8'), /Fact from valid Turn B only\./u)
 
-  // 7) P1-04: >12 eligible messages across multiple turns are partitioned into turn-aligned batches
+  // 7) >12 eligible messages across multiple turns are partitioned into turn-aligned batches
   //    so the oldest eligible turn ALWAYS reaches the extraction model.
   const batchSession = await createSession(host, undefined, { meta: { cwd: workspace } })
   batchSession.append('request/header', { header: { config: { provider: 'fake', model: 'fake' } }, reason: 'initial' })
@@ -1141,11 +1141,11 @@ test('extraction survives compaction + later skipped turn, initializes restored 
   model.queue.push({ text: '- Batch 1 fact.' }, { text: '- Batch 2 fact.' })
   await fire('agent/turn-stopping', { agent: batchAgent, turn: 5, signal: sig })
   const batchPrompts = requests.slice(reqStartBatch).map(r => JSON.stringify(r.messages))
-  assert.ok(batchPrompts.length >= 2, `P1-04: expected >=2 batches for 20 messages, got ${batchPrompts.length}`)
-  assert.ok(batchPrompts.some(p => p.includes('BATCH_TURN_1_MSG_0')), 'P1-04: oldest Turn 1 must reach the extraction model')
-  assert.ok(batchPrompts.some(p => p.includes('BATCH_TURN_5_MSG_3')), 'P1-04: newest Turn 5 must reach the extraction model')
+  assert.ok(batchPrompts.length >= 2, `expected >=2 batches for 20 messages, got ${batchPrompts.length}`)
+  assert.ok(batchPrompts.some(p => p.includes('BATCH_TURN_1_MSG_0')), 'oldest Turn 1 must reach the extraction model')
+  assert.ok(batchPrompts.some(p => p.includes('BATCH_TURN_5_MSG_3')), 'newest Turn 5 must reach the extraction model')
 
-  // 8) P1-05: Relative Write target resolves against execution-time cwd recorded in working-directory/change!
+  // 8) Relative Write target resolves against execution-time cwd recorded in working-directory/change!
   const relSession = await createSession(host, undefined, { meta: { cwd: workspace } })
   relSession.append('request/header', { header: { config: { provider: 'fake', model: 'fake' } }, reason: 'initial' })
   sandbox.setSandboxMode(relSession, 'workspace-write')
@@ -1172,9 +1172,9 @@ test('extraction survives compaction + later skipped turn, initializes restored 
   }, { surfaceOp: 'append' })
   relSession.append('turn/end', { turn: 1 })
   await fire('agent/turn-stopping', { agent: relAgent, turn: 1, signal: sig })
-  assert.equal(requests.length, reqBeforeRelSkip, 'P1-05: relative Write to ../.zcode/memory/rel-note.md from subdir must skip extraction')
+  assert.equal(requests.length, reqBeforeRelSkip, 'relative Write to../.zcode/memory/rel-note.md from subdir must skip extraction')
 
-  // 9) Round 2 P1-03 / Round 3 P1-02: Single oversized turn with an initial synthetic `<system-reminder>`,
+  // 9) Single oversized turn with an initial synthetic `<system-reminder>`,
   //    a genuine opening user request, assistant tool-call blocks, and 20 messages partitions into bounded
   //    batches AFTER text projection (stripping reminders & tool calls) while retaining the genuine opening user request!
   const oversizedSession = await createSession(host, undefined, { meta: { cwd: workspace } })
@@ -1229,13 +1229,13 @@ test('extraction survives compaction + later skipped turn, initializes restored 
   model.stream = origStreamExt
   const oversizedReqs = requests.slice(reqBeforeOversizedRetry)
   const oversizedPrompts = oversizedReqs.map(r => JSON.stringify(r.messages))
-  assert.ok(oversizedPrompts.length >= 2, `P1-02: single 20-message turn must partition into >=2 batches, got ${oversizedPrompts.length}`)
-  assert.ok(oversizedPrompts.every(p => p.includes('GENUINE_OPENING_USER_REQUEST')), 'P1-02: every batch retains genuine opening user request')
-  assert.ok(oversizedPrompts.every(p => !p.includes('SYNTHETIC_WORKSPACE_REMINDER_MUST_NOT_LEAK')), 'P1-02: synthetic system-reminder must never leak into extraction prompts')
-  assert.ok(oversizedPrompts.every(p => !p.includes('"type":"tool-call"')), 'P1-02: assistant tool-call blocks must be stripped before extraction')
-  assert.ok(oversizedPrompts.some(p => p.includes('OVERSIZED_ASSISTANT_MSG_19')), 'P1-02: final message reaches extraction model')
+  assert.ok(oversizedPrompts.length >= 2, `single 20-message turn must partition into >=2 batches, got ${oversizedPrompts.length}`)
+  assert.ok(oversizedPrompts.every(p => p.includes('GENUINE_OPENING_USER_REQUEST')), 'every batch retains genuine opening user request')
+  assert.ok(oversizedPrompts.every(p => !p.includes('SYNTHETIC_WORKSPACE_REMINDER_MUST_NOT_LEAK')), 'synthetic system-reminder must never leak into extraction prompts')
+  assert.ok(oversizedPrompts.every(p => !p.includes('"type":"tool-call"')), 'assistant tool-call blocks must be stripped before extraction')
+  assert.ok(oversizedPrompts.some(p => p.includes('OVERSIZED_ASSISTANT_MSG_19')), 'final message reaches extraction model')
 
-  // 10) Round 2 P1-04: Disabled -> enabled and headless -> interactive transitions NEVER retroactively ingest
+  // 10) Disabled -> enabled and headless -> interactive transitions NEVER retroactively ingest
   //     excluded turns while preserving earlier retryable failed turns!
   const toggleSettings = {
     headless: false,
@@ -1278,9 +1278,9 @@ test('extraction survives compaction + later skipped turn, initializes restored 
   model.queue.push({ text: '- Turn 1 and 3 facts.' })
   await fire('agent/turn-stopping', { agent: toggleAgent, turn: 3, signal: sig })
   const afterTogglePrompt = JSON.stringify(requests.at(-1).messages)
-  assert.ok(afterTogglePrompt.includes('RETRYABLE_TURN_1_FACT'), 'P1-04: earlier retryable turn 1 is preserved across disabled turn 2')
-  assert.ok(afterTogglePrompt.includes('REENABLED_TURN_3_FACT'), 'P1-04: re-enabled turn 3 is extracted')
-  assert.ok(!afterTogglePrompt.includes('DISABLED_TURN_2_SECRET'), 'P1-04: disabled turn 2 is never retroactively ingested')
+  assert.ok(afterTogglePrompt.includes('RETRYABLE_TURN_1_FACT'), 'earlier retryable turn 1 is preserved across disabled turn 2')
+  assert.ok(afterTogglePrompt.includes('REENABLED_TURN_3_FACT'), 're-enabled turn 3 is extracted')
+  assert.ok(!afterTogglePrompt.includes('DISABLED_TURN_2_SECRET'), 'disabled turn 2 is never retroactively ingested')
 
   // Headless -> interactive transition:
   toggleSettings.headless = true
@@ -1297,9 +1297,9 @@ test('extraction survives compaction + later skipped turn, initializes restored 
   await fire('agent/turn-stopping', { agent: toggleAgent, turn: 5, signal: sig })
   const afterHeadlessPrompt = JSON.stringify(requests.at(-1).messages)
   assert.ok(afterHeadlessPrompt.includes('INTERACTIVE_TURN_5_FACT'))
-  assert.ok(!afterHeadlessPrompt.includes('HEADLESS_TURN_4_SECRET'), 'P1-04: headless turn 4 is never retroactively ingested')
+  assert.ok(!afterHeadlessPrompt.includes('HEADLESS_TURN_4_SECRET'), 'headless turn 4 is never retroactively ingested')
 
-  // 11) Round 2 P1-05: Transient fs.resolve error during containsDirectMemoryWrite remains retryable (never committed as skip).
+  // 11) Transient fs.resolve error during containsDirectMemoryWrite remains retryable (never committed as skip).
   const fsErrSession = await createSession(host, undefined, { meta: { cwd: workspace } })
   fsErrSession.append('request/header', { header: { config: { provider: 'fake', model: 'fake' } }, reason: 'initial' })
   sandbox.setSandboxMode(fsErrSession, 'workspace-write')
@@ -1337,13 +1337,13 @@ test('extraction survives compaction + later skipped turn, initializes restored 
     model.queue.push({ text: '- Recovered after fs.resolve error.' })
     const reqBeforeFsRetry = requests.length
     await fire('agent/turn-stopping', { agent: fsErrAgent, turn: 1, signal: sig })
-    assert.equal(requests.length, reqBeforeFsRetry + 1, 'P1-05: transient fs.resolve failure must remain retryable')
+    assert.equal(requests.length, reqBeforeFsRetry + 1, 'transient fs.resolve failure must remain retryable')
     assert.ok(JSON.stringify(requests.at(-1).messages).includes('FS_RESOLVE_RETRY_TURN'))
   } finally {
     host.fs.resolve = origFsResolve
   }
 
-  // 12) Round 2 P1-06: Orphaned out-of-turn messages and unfinished trailing turns are ignored and never committed past.
+  // 12) Orphaned out-of-turn messages and unfinished trailing turns are ignored and never committed past.
   const boundarySession = await createSession(host, undefined, { meta: { cwd: workspace } })
   boundarySession.append('request/header', { header: { config: { provider: 'fake', model: 'fake' } }, reason: 'initial' })
   sandbox.setSandboxMode(boundarySession, 'workspace-write')
@@ -1361,18 +1361,18 @@ test('extraction survives compaction + later skipped turn, initializes restored 
   await fire('agent/turn-stopping', { agent: boundaryAgent, turn: 1, signal: sig })
   const turn1OnlyPrompt = JSON.stringify(requests.at(-1).messages)
   assert.ok(turn1OnlyPrompt.includes('COMPLETED_TURN_1_ONLY'))
-  assert.ok(!turn1OnlyPrompt.includes('ORPHAN_BEFORE_TURN'), 'P1-06: orphaned message before turn/start excluded')
-  assert.ok(!turn1OnlyPrompt.includes('ORPHAN_BETWEEN_TURNS'), 'P1-06: orphaned message between turns excluded')
-  assert.ok(!turn1OnlyPrompt.includes('UNFINISHED_TRAILING_TURN_2'), 'P1-06: unfinished trailing turn without turn/end excluded')
+  assert.ok(!turn1OnlyPrompt.includes('ORPHAN_BEFORE_TURN'), 'orphaned message before turn/start excluded')
+  assert.ok(!turn1OnlyPrompt.includes('ORPHAN_BETWEEN_TURNS'), 'orphaned message between turns excluded')
+  assert.ok(!turn1OnlyPrompt.includes('UNFINISHED_TRAILING_TURN_2'), 'unfinished trailing turn without turn/end excluded')
 
   // Once Turn 2 finishes, cursor resumes at Turn 2 and extracts it!
   boundarySession.append('turn/end', { turn: 2 })
   model.queue.push({ text: '- Completed turn 2 fact.' })
   await fire('agent/turn-stopping', { agent: boundaryAgent, turn: 2, signal: sig })
   const turn2Prompt = JSON.stringify(requests.at(-1).messages)
-  assert.ok(turn2Prompt.includes('UNFINISHED_TRAILING_TURN_2'), 'P1-06: cursor did not advance past unfinished Turn 2')
+  assert.ok(turn2Prompt.includes('UNFINISHED_TRAILING_TURN_2'), 'cursor did not advance past unfinished Turn 2')
 
-  // 13) Round 3 P1-03: Real log with orphan-only suffix (zero turn markers) or mismatched turn/end NEVER extracts.
+  // 13) Real log with orphan-only suffix (zero turn markers) or mismatched turn/end NEVER extracts.
   const orphanOnlySession = await createSession(host, undefined, { meta: { cwd: workspace } })
   orphanOnlySession.append('request/header', { header: { config: { provider: 'fake', model: 'fake' } }, reason: 'initial' })
   sandbox.setSandboxMode(orphanOnlySession, 'workspace-write')
@@ -1381,27 +1381,27 @@ test('extraction survives compaction + later skipped turn, initializes restored 
   orphanOnlySession.append('user/message', createUserMessage({ content: [{ type: 'text', text: 'MARKERLESS_ORPHAN_SUFFIX must never extract on real log' }], source: { kind: 'user' } }), { surfaceOp: 'append' })
   const reqBeforeOrphanOnly = requests.length
   await fire('agent/turn-stopping', { agent: orphanOnlyAgent, turn: 1, signal: sig })
-  assert.equal(requests.length, reqBeforeOrphanOnly, 'Round 3 P1-03: markerless orphan suffix on real log must not extract')
+  assert.equal(requests.length, reqBeforeOrphanOnly, 'markerless orphan suffix on real log must not extract')
 
-  // Mismatched turn/end (start=1, end=99) MUST invalidate Turn 1 EVEN WHEN stoppingTurn === 1 (Round 4 P1-01)!
+  // Mismatched turn/end (start=1, end=99) MUST invalidate Turn 1 EVEN WHEN stoppingTurn === 1!
   orphanOnlySession.append('turn/start', { turn: 1 })
   orphanOnlySession.append('user/message', createUserMessage({ content: [{ type: 'text', text: 'MISMATCHED_END_TURN_1 must be invalidated' }], source: { kind: 'user' } }), { surfaceOp: 'append' })
   orphanOnlySession.append('turn/end', { turn: 99 })
   await fire('agent/turn-stopping', { agent: orphanOnlyAgent, turn: 1, signal: sig })
-  assert.equal(requests.length, reqBeforeOrphanOnly, 'Round 4 P1-01: start(1)->end(99)->stopping(1) must NOT reach extraction')
+  assert.equal(requests.length, reqBeforeOrphanOnly, 'start(1)->end(99)->stopping(1) must NOT reach extraction')
 
-  // Missing turn identifiers independently on end OR start MUST NOT extract (Round 5 P2-01)!
+  // Missing turn identifiers independently on end OR start MUST NOT extract!
   orphanOnlySession.append('turn/start', { turn: 2 })
   orphanOnlySession.append('user/message', createUserMessage({ content: [{ type: 'text', text: 'UNNUMBERED_END_TURN_2 must be invalidated' }], source: { kind: 'user' } }), { surfaceOp: 'append' })
   orphanOnlySession.append('turn/end', {})
   await fire('agent/turn-stopping', { agent: orphanOnlyAgent, turn: 2, signal: sig })
-  assert.equal(requests.length, reqBeforeOrphanOnly, 'Round 5 P2-01: start(2)->end(undefined)->stopping(2) must not extract')
+  assert.equal(requests.length, reqBeforeOrphanOnly, 'start(2)->end(undefined)->stopping(2) must not extract')
 
   orphanOnlySession.append('turn/start', {})
   orphanOnlySession.append('user/message', createUserMessage({ content: [{ type: 'text', text: 'UNNUMBERED_START_TURN_2 must never extract' }], source: { kind: 'user' } }), { surfaceOp: 'append' })
   orphanOnlySession.append('turn/end', { turn: 2 })
   await fire('agent/turn-stopping', { agent: orphanOnlyAgent, turn: 2, signal: sig })
-  assert.equal(requests.length, reqBeforeOrphanOnly, 'Round 5 P2-01: start(undefined)->end(2)->stopping(2) must not extract')
+  assert.equal(requests.length, reqBeforeOrphanOnly, 'start(undefined)->end(2)->stopping(2) must not extract')
 
   // A valid completed Turn 3 following malformed ranges extracts cleanly without pulling malformed turns!
   orphanOnlySession.append('turn/start', { turn: 3 })
@@ -1416,7 +1416,7 @@ test('extraction survives compaction + later skipped turn, initializes restored 
   assert.ok(!validTurn3Prompt.includes('UNNUMBERED_END_TURN_2'))
   assert.ok(!validTurn3Prompt.includes('UNNUMBERED_START_TURN_2'))
 
-  // 14) Round 4 P3-01: Excluded turn + committed intermediate batch + failing subsequent batch prunes
+  // 14) Excluded turn + committed intermediate batch + failing subsequent batch prunes
   //     covered exclusion immediately upon batch 1 commit and resumes retry at batch 2!
   {
     const pruneSession = await createSession(host, undefined, { meta: { cwd: workspace } })
@@ -1460,7 +1460,7 @@ test('extraction survives compaction + later skipped turn, initializes restored 
       /simulated second batch failure/,
     )
     model.stream = origStreamPrune
-    assert.equal(localExcluded.has(1), false, 'Round 4 P3-01: covered excluded turn 1 is pruned immediately after batch 1 commits')
+    assert.equal(localExcluded.has(1), false, 'covered excluded turn 1 is pruned immediately after batch 1 commits')
     const reqBeforePruneRetry = requests.length
     model.queue.push({ text: '- Prune batch 2 retry fact.' })
     await extractTurnMemory(host, pruneAgent as any, {
@@ -1476,12 +1476,12 @@ test('extraction survives compaction + later skipped turn, initializes restored 
     }, sig, localCursors, localExcluded, 5)
     assert.equal(requests.length, reqBeforePruneRetry + 1)
     const retryBatchPrompt = JSON.stringify(requests.at(-1).messages)
-    assert.ok(retryBatchPrompt.includes('PRUNE_TURN_5_MSG_0'), 'Round 4 P3-01: retry resumes at failed batch 2 (Turn 5)')
-    assert.ok(!retryBatchPrompt.includes('PRUNE_TURN_2_MSG_0'), 'Round 4 P3-01: already-committed batch 1 (Turn 2) is not reprocessed')
+    assert.ok(retryBatchPrompt.includes('PRUNE_TURN_5_MSG_0'), 'retry resumes at failed batch 2 (Turn 5)')
+    assert.ok(!retryBatchPrompt.includes('PRUNE_TURN_2_MSG_0'), 'already-committed batch 1 (Turn 2) is not reprocessed')
     assert.ok(!retryBatchPrompt.includes('EXCLUDED_PRUNE_TURN_1'))
   }
 
-  // 15) Round 4 P1-01: Real AgentLoop lifecycle proof establishing actual rc.2 ordering of
+  // 15) Real AgentLoop lifecycle proof establishing actual rc.2 ordering of
   //     `turn/start`, `agent/turn-stopping`, and `turn/end`, and confirming extraction runs cleanly.
   {
     const { AgentRegistry } = await native('dsh-agent')
@@ -1545,17 +1545,17 @@ test('extraction survives compaction + later skipped turn, initializes restored 
     }))
     await loopAgent.whenIdle()
 
-    // Round 5 P2-01: Assert EXACT rc.2 ordering: `turn/start(1)` exists before `agent/turn-stopping(1)`,
+    // Assert EXACT rc.2 ordering: `turn/start(1)` exists before `agent/turn-stopping(1)`,
     // `turn/end(1)` is appended AFTER `agent/turn-stopping(1)` (confirming the stoppingTurn exception is required!),
     // and `turn/end(1)` exists after `whenIdle()`.
-    assert.equal(sawTurnStartAtStopping, true, 'Round 5 P2-01: turn/start(1) already exists when agent/turn-stopping fires')
-    assert.equal(sawTurnEndAtStopping, false, 'Round 5 P2-01: rc.2 AgentLoop fires agent/turn-stopping BEFORE appending turn/end')
+    assert.equal(sawTurnStartAtStopping, true, 'turn/start(1) already exists when agent/turn-stopping fires')
+    assert.equal(sawTurnEndAtStopping, false, 'rc.2 AgentLoop fires agent/turn-stopping BEFORE appending turn/end')
     let foundTurn1EndAfterIdle = false
     for (let i = 0; i < loopAgent.session.seq; i += 1) {
       const ev = loopAgent.session.eventAt(i)
       if (ev?.type === 'turn/end' && ev.data?.turn === 1) foundTurn1EndAfterIdle = true
     }
-    assert.equal(foundTurn1EndAfterIdle, true, 'Round 5 P2-01: turn/end(1) exists after whenIdle()')
+    assert.equal(foundTurn1EndAfterIdle, true, 'turn/end(1) exists after whenIdle()')
     const turn1ExtReqs = loopReqs.filter((r) => r.purpose === 'memory-extraction')
     assert.equal(turn1ExtReqs.length, 1, 'exactly one extraction request for Turn 1')
     assert.ok(JSON.stringify(turn1ExtReqs[0].messages).includes('ALWAYS_STRICT_TS_TURN_1'))
@@ -1572,10 +1572,10 @@ test('extraction survives compaction + later skipped turn, initializes restored 
     assert.equal(turn2ExtReqs.length, 2)
     const turn2ExtPayload = JSON.stringify(turn2ExtReqs[1].messages)
     assert.ok(turn2ExtPayload.includes('SECOND_TURN_NOTE'))
-    assert.ok(!turn2ExtPayload.includes('ALWAYS_STRICT_TS_TURN_1'), 'Round 5 P2-01: Turn 2 must not re-extract Turn 1')
+    assert.ok(!turn2ExtPayload.includes('ALWAYS_STRICT_TS_TURN_1'), 'Turn 2 must not re-extract Turn 1')
   }
 
-  // 16) Round 5 P3-03: Long disabled session advances cursor directly (no unbounded exclusion growth)
+  // 16) Long disabled session advances cursor directly (no unbounded exclusion growth)
   //     and extracts ONLY the first re-enabled turn without rescanning the disabled prefix!
   {
     toggleSettings.memoryExtractionEnabled = false
@@ -1602,10 +1602,10 @@ test('extraction survives compaction + later skipped turn, initializes restored 
     const enabledPrompt = JSON.stringify(requests.at(-1).messages)
     assert.ok(enabledPrompt.includes('FIRST_ENABLED_TURN_21'))
     assert.ok(!enabledPrompt.includes('DISABLED_LONG_1'))
-    assert.ok(scannedOnEnable <= 20, `Round 5 P3-03: enabling after 20 disabled turns should not scan entire history (scanned ${scannedOnEnable})`)
+    assert.ok(scannedOnEnable <= 20, `enabling after 20 disabled turns should not scan entire history (scanned ${scannedOnEnable})`)
   }
 
-  // 16b) Round 6 P1-02: Aborted eligible Turn A followed by disabled Turn B and enabled Turn C
+  // 16b) Aborted eligible Turn A followed by disabled Turn B and enabled Turn C
   //      MUST preserve Turn A (never letting disabled Turn B advance cursor past A), exclude B,
   //      and extract BOTH A and C! Also test cancellation after an intermediate batch commits!
   {
@@ -1658,9 +1658,9 @@ test('extraction survives compaction + later skipped turn, initializes restored 
     model.queue.push({ text: '- Recovered A and C fact.' })
     await fire('agent/turn-stopping', { agent: abortRetryAgent, turn: 3, signal: sig })
     const recoveredPrompt = JSON.stringify(requests.at(-1).messages)
-    assert.ok(recoveredPrompt.includes('ABORTED_TURN_A_FACT'), 'Round 6 P1-02: aborted Turn A must be retried after disabled Turn B')
-    assert.ok(!recoveredPrompt.includes('DISABLED_TURN_B_SECRET'), 'Round 6 P1-02: disabled Turn B must stay excluded')
-    assert.ok(recoveredPrompt.includes('ENABLED_TURN_C_FACT'), 'Round 6 P1-02: enabled Turn C must be included')
+    assert.ok(recoveredPrompt.includes('ABORTED_TURN_A_FACT'), 'aborted Turn A must be retried after disabled Turn B')
+    assert.ok(!recoveredPrompt.includes('DISABLED_TURN_B_SECRET'), 'disabled Turn B must stay excluded')
+    assert.ok(recoveredPrompt.includes('ENABLED_TURN_C_FACT'), 'enabled Turn C must be included')
 
     // Intermediate-batch abort: create two multi-message turns exceeding 12 messages total (2 batches),
     // let Batch 1 commit and abort Batch 2, then run a disabled turn and a re-enabled turn ->
@@ -1710,9 +1710,9 @@ test('extraction survives compaction + later skipped turn, initializes restored 
       host.llm.stream = origStream
     }
     assert.equal(batchStreamCalls, 2)
-    // Round 7 P2-01: Verify Batch 1's committed fact is ALREADY persisted on disk before cancellation recovery!
+    // Verify Batch 1's committed fact is ALREADY persisted on disk before cancellation recovery!
     const factsAfterBatch1 = await readFile(join(workspace, '.zcode/memory/FACTS.md'), 'utf8')
-    assert.ok(factsAfterBatch1.includes('- Batch 1 committed fact.'), 'Round 7 P2-01: Batch 1 fact persisted before Batch 2 aborted')
+    assert.ok(factsAfterBatch1.includes('- Batch 1 committed fact.'), 'Batch 1 fact persisted before Batch 2 aborted')
     // Disabled Turn 3 must NOT advance cursor past uncommitted Batch 2!
     toggleSettings.memoryExtractionEnabled = false
     batchSession.append('turn/start', { turn: 3 })
@@ -1731,14 +1731,14 @@ test('extraction survives compaction + later skipped turn, initializes restored 
     const resumedBatchReqs = requests
       .slice(beforeBatchResume)
       .filter((r) => r.purpose === 'memory-extraction')
-    assert.equal(resumedBatchReqs.length, 1, 'Round 7 P2-01: recovery must emit exactly 1 extraction request without replaying Batch 1')
+    assert.equal(resumedBatchReqs.length, 1, 'recovery must emit exactly 1 extraction request without replaying Batch 1')
     const resumedBatchPrompt = JSON.stringify(resumedBatchReqs[0].messages)
-    assert.ok(!resumedBatchPrompt.includes('BATCH1_COMMITTED_'), 'Round 7 P2-01: already-committed Batch 1 is NOT re-extracted')
-    assert.ok(resumedBatchPrompt.includes('BATCH2_ABORTED_0'), 'Round 6 P1-02: uncommitted aborted Batch 2 IS retried')
-    assert.ok(!resumedBatchPrompt.includes('BATCH_DISABLED_T3'), 'Round 6 P1-02: disabled Turn 3 stays excluded')
-    assert.ok(resumedBatchPrompt.includes('BATCH_RESUMED_T4'), 'Round 6 P1-02: Turn 4 is included')
+    assert.ok(!resumedBatchPrompt.includes('BATCH1_COMMITTED_'), 'already-committed Batch 1 is NOT re-extracted')
+    assert.ok(resumedBatchPrompt.includes('BATCH2_ABORTED_0'), 'uncommitted aborted Batch 2 IS retried')
+    assert.ok(!resumedBatchPrompt.includes('BATCH_DISABLED_T3'), 'disabled Turn 3 stays excluded')
+    assert.ok(resumedBatchPrompt.includes('BATCH_RESUMED_T4'), 'Turn 4 is included')
 
-    // Round 7 P2-01: Early-no-op retry protection (aborted Turn A -> enabled Turn B with NO model
+    // Early-no-op retry protection (aborted Turn A -> enabled Turn B with NO model
     // route -> disabled Turn C -> enabled Turn D with route -> Turn A survives and IS extracted!).
     const noRouteSession = await createSession(host, undefined, { meta: { cwd: workspace } })
     sandbox.setSandboxMode(noRouteSession, 'workspace-write')
@@ -1779,12 +1779,12 @@ test('extraction survives compaction + later skipped turn, initializes restored 
     const noRouteResumed = requests.slice(beforeNoRouteResume).filter((r) => r.purpose === 'memory-extraction')
     assert.equal(noRouteResumed.length, 1)
     const noRoutePrompt = JSON.stringify(noRouteResumed[0].messages)
-    assert.ok(noRoutePrompt.includes('EARLY_NOOP_TURN_A'), 'Round 7 P2-01: unresolved Turn A survives route-less no-op + disabled Turn C')
-    assert.ok(noRoutePrompt.includes('EARLY_NOOP_TURN_B'), 'Round 8 P2-01: route-less Turn B also reaches recovery')
-    assert.ok(!noRoutePrompt.includes('EARLY_NOOP_TURN_C'), 'Round 7 P2-01: disabled Turn C stays excluded')
+    assert.ok(noRoutePrompt.includes('EARLY_NOOP_TURN_A'), 'unresolved Turn A survives route-less no-op + disabled Turn C')
+    assert.ok(noRoutePrompt.includes('EARLY_NOOP_TURN_B'), 'route-less Turn B also reaches recovery')
+    assert.ok(!noRoutePrompt.includes('EARLY_NOOP_TURN_C'), 'disabled Turn C stays excluded')
     assert.ok(noRoutePrompt.includes('EARLY_NOOP_TURN_D'))
 
-    // Round 8 P2-01: Independent route-less first unresolved turn starting with ZERO prior retry boundary!
+    // Independent route-less first unresolved turn starting with ZERO prior retry boundary!
     // Turn A (enabled, eligible, NO model route) -> Turn B (disabled) -> Turn C (enabled, valid route).
     const freshNoRouteSession = await createSession(host, undefined, { meta: { cwd: workspace } })
     sandbox.setSandboxMode(freshNoRouteSession, 'workspace-write')
@@ -1805,7 +1805,7 @@ test('extraction survives compaction + later skipped turn, initializes restored 
     assert.equal(
       requests.slice(beforeFreshNoRoute).filter((r) => r.purpose === 'memory-extraction').length,
       0,
-      'Round 8 P2-01: zero extraction requests before recovery',
+      'zero extraction requests before recovery',
     )
     // Turn C: re-enabled with valid model route -> single extraction request containing A and C, excluding B!
     toggleSettings.memoryExtractionEnabled = true
@@ -1817,11 +1817,11 @@ test('extraction survives compaction + later skipped turn, initializes restored 
     model.queue.push({ text: '- Fresh noop A and C fact.' })
     await fire('agent/turn-stopping', { agent: freshNoRouteAgent, turn: 3, signal: sig })
     const freshNoRouteReqs = requests.slice(beforeFreshNoRoute).filter((r) => r.purpose === 'memory-extraction')
-    assert.equal(freshNoRouteReqs.length, 1, 'Round 8 P2-01: exactly one extraction request on recovery')
+    assert.equal(freshNoRouteReqs.length, 1, 'exactly one extraction request on recovery')
     const freshNoRoutePrompt = JSON.stringify(freshNoRouteReqs[0].messages)
-    assert.ok(freshNoRoutePrompt.includes('FRESH_NOOP_TURN_A'), 'Round 8 P2-01: first route-less turn A survives disabled turn B')
-    assert.ok(!freshNoRoutePrompt.includes('FRESH_NOOP_TURN_B'), 'Round 8 P2-01: disabled turn B stays excluded')
-    assert.ok(freshNoRoutePrompt.includes('FRESH_NOOP_TURN_C'), 'Round 8 P2-01: turn C is included')
+    assert.ok(freshNoRoutePrompt.includes('FRESH_NOOP_TURN_A'), 'first route-less turn A survives disabled turn B')
+    assert.ok(!freshNoRoutePrompt.includes('FRESH_NOOP_TURN_B'), 'disabled turn B stays excluded')
+    assert.ok(freshNoRoutePrompt.includes('FRESH_NOOP_TURN_C'), 'turn C is included')
   }
 
   // 16d) Mid-session destination change isolation (workspace switch or `workspaceMemoryRoot` change):
@@ -2088,7 +2088,7 @@ test('extraction survives compaction + later skipped turn, initializes restored 
     }
   }
 
-  // 16f) Round 10 R10-P2-04: Established cursor + route-less Turn 2 -> disabled Turn 3 ->
+  // 16f) Established cursor + route-less Turn 2 -> disabled Turn 3 ->
   //      restored route on Turn 4 MUST retry Turn 2 and Turn 4 while excluding Turn 3!
   {
     const estSession = await createSession(host, undefined, { meta: { cwd: workspace } })
@@ -2112,7 +2112,7 @@ test('extraction survives compaction + later skipped turn, initializes restored 
     await fire('agent/turn-stopping', { agent: estAgent, turn: 2, signal: sig })
 
     // Turn 3 is disabled -> MUST NOT advance cursor past Turn 2, AND pending retry state skips
-    // backward scanning (`eventAtCallsDuringDisabled === 0`, Round 11 R11-P2-03)!
+    // backward scanning (`eventAtCallsDuringDisabled === 0`)!
     toggleSettings.memoryExtractionEnabled = false
     estSession.append('turn/start', { turn: 3 })
     estSession.append('user/message', createUserMessage({ content: [{ type: 'text', text: 'R10_ESTABLISHED_TURN3 disabled private note' }], source: { kind: 'user' } }), { surfaceOp: 'append' })
@@ -2125,7 +2125,7 @@ test('extraction survives compaction + later skipped turn, initializes restored 
     }
     try {
       await fire('agent/turn-stopping', { agent: estAgent, turn: 3, signal: sig })
-      assert.equal(eventAtCallsDuringDisabled, 0, 'Round 11 R11-P2-03: pending retry short-circuits exclusion scan without scanning history')
+      assert.equal(eventAtCallsDuringDisabled, 0, 'pending retry short-circuits exclusion scan without scanning history')
     } finally {
       estSession.eventAt = origEstEventAt
     }
@@ -2144,19 +2144,19 @@ test('extraction survives compaction + later skipped turn, initializes restored 
     assert.equal(est4Reqs.length, 1)
     const est4Prompt = JSON.stringify(est4Reqs[0].messages)
     assert.ok(!est4Prompt.includes('R10_ESTABLISHED_TURN1'), 'committed Turn 1 is not replayed')
-    assert.ok(est4Prompt.includes('R10_ESTABLISHED_TURN2'), 'Round 10 R10-P2-04: route-less Turn 2 after established cursor survives disabled Turn 3')
+    assert.ok(est4Prompt.includes('R10_ESTABLISHED_TURN2'), 'route-less Turn 2 after established cursor survives disabled Turn 3')
     assert.ok(!est4Prompt.includes('R10_ESTABLISHED_TURN3'), 'disabled Turn 3 stays excluded')
     assert.ok(est4Prompt.includes('R10_ESTABLISHED_TURN4'))
   }
 
-  // 16g) Round 11 R11-P1-01 & R11-P1-02: Persistent destination boundary across failed attempts,
+  // 16g) Persistent destination boundary across failed attempts,
   //      initial policy outages, initial route-less / read-only attempts, and inverse B route-less recovery!
   {
     const r11Ws = await temporary(t)
     const origPolR11 = host.sandboxPolicy.resolve.bind(host.sandboxPolicy)
     const savedMemRootR11 = toggleSettings.workspaceMemoryRoot
     try {
-      // (a) R11-P1-02: A fails on Turn 1 -> switch to B -> B ALSO fails on Turn 2 -> B retries on Turn 3
+      // (a) A fails on Turn 1 -> switch to B -> B ALSO fails on Turn 2 -> B retries on Turn 3
       //     -> Turn 3 extracts Turn 2 + Turn 3 (NEVER Turn 1!), and Turn 4 does NOT replay Turn 2 or 3!
       const failFailSession = await createSession(host, undefined, { meta: { cwd: r11Ws } })
       failFailSession.append('request/header', { header: { config: { provider: 'fake', model: 'fake' } }, reason: 'initial' })
@@ -2206,8 +2206,8 @@ test('extraction survives compaction + later skipped turn, initializes restored 
       const bRetryReqs = requests.slice(beforeBRetry).filter((r) => r.purpose === 'memory-extraction')
       assert.equal(bRetryReqs.length, 1)
       const bRetryPrompt = JSON.stringify(bRetryReqs[0].messages)
-      assert.ok(!bRetryPrompt.includes('R11_P1_02_DEST_A_PRIVATE_PROSE'), 'Round 11 R11-P1-02: failed B attempt must NEVER lose historical A isolation')
-      assert.ok(bRetryPrompt.includes('R11_P1_02_DEST_B_FAILED_TURN2'), 'Round 11 R11-P1-02: B retry recovers B Turn 2')
+      assert.ok(!bRetryPrompt.includes('R11_P1_02_DEST_A_PRIVATE_PROSE'), 'failed B attempt must NEVER lose historical A isolation')
+      assert.ok(bRetryPrompt.includes('R11_P1_02_DEST_B_FAILED_TURN2'), 'B retry recovers B Turn 2')
       assert.ok(bRetryPrompt.includes('R11_P1_02_DEST_B_RETRY_TURN3'))
 
       // Turn 4 in B proves Turn 2 and Turn 3 are NOT replayed:
@@ -2225,7 +2225,7 @@ test('extraction survives compaction + later skipped turn, initializes restored 
       assert.ok(!b4Prompt.includes('R11_P1_02_DEST_B_RETRY_TURN3'))
       assert.ok(b4Prompt.includes('R11_P1_02_DEST_B_TURN4'))
 
-      // (b) R11-P1-01 Counterexample A (same-turn policy outage A -> change to B -> repeat Turn 1 stopping hook)
+      // (b) Counterexample A (same-turn policy outage A -> change to B -> repeat Turn 1 stopping hook)
       //     AND initial route-less / read-only under A -> switch to B: NEVER leak A into B!
       for (const initMode of ['policy-outage-same-turn', 'no-route', 'read-only'] as const) {
         const s = await createSession(host, undefined, { meta: { cwd: r11Ws } })
@@ -2262,7 +2262,7 @@ test('extraction survives compaction + later skipped turn, initializes restored 
         if (initMode === 'policy-outage-same-turn') {
           await fire('agent/turn-stopping', { agent: a, turn: 1, signal: sig })
           const sameTurnReqs = requests.slice(beforeSwitch).filter((r) => r.purpose === 'memory-extraction')
-          assert.equal(sameTurnReqs.length, 0, 'Round 11 R11-P1-01 Counterexample A: same-turn retry under B after A policy outage emits 0 extraction requests')
+          assert.equal(sameTurnReqs.length, 0, 'Counterexample A: same-turn retry under B after A policy outage emits 0 extraction requests')
         } else {
           s.append('turn/start', { turn: 2 })
           s.append('user/message', createUserMessage({ content: [{ type: 'text', text: `R11_INIT_${initMode}_B_TURN2 clean beta fact` }], source: { kind: 'user' } }), { surfaceOp: 'append' })
@@ -2271,12 +2271,12 @@ test('extraction survives compaction + later skipped turn, initializes restored 
           const bReqs = requests.slice(beforeSwitch).filter((r) => r.purpose === 'memory-extraction')
           assert.equal(bReqs.length, 1)
           const bPrompt = JSON.stringify(bReqs[0].messages)
-          assert.ok(!bPrompt.includes(`R11_INIT_${initMode}_A_SECRET`), `Round 11 R11-P1-01 (${initMode}): initial A turn must never leak into B`)
+          assert.ok(!bPrompt.includes(`R11_INIT_${initMode}_A_SECRET`), `(${initMode}): initial A turn must never leak into B`)
           assert.ok(bPrompt.includes(`R11_INIT_${initMode}_B_TURN2`))
         }
       }
 
-      // (c) R11-P1-01 Counterexample B (inverse): Turn 1 commits under A -> switch to B ->
+      // (c) Counterexample B (inverse): Turn 1 commits under A -> switch to B ->
       //     Turn 2 runs under B with NO model route -> Turn 3 restores route under B ->
       //     BOTH Turn 2 and Turn 3 MUST be extracted into B!
       const invSession = await createSession(host, undefined, { meta: { cwd: r11Ws } })
@@ -2313,10 +2313,10 @@ test('extraction survives compaction + later skipped turn, initializes restored 
       assert.equal(inv3Reqs.length, 1)
       const inv3Prompt = JSON.stringify(inv3Reqs[0].messages)
       assert.ok(!inv3Prompt.includes('R11_INV_A_TURN1'))
-      assert.ok(inv3Prompt.includes('R11_INV_B_TURN2_NOROUTE'), 'Round 11 R11-P1-01 Counterexample B: route-less Turn 2 belonging to B must NOT be dropped on Turn 3')
+      assert.ok(inv3Prompt.includes('R11_INV_B_TURN2_NOROUTE'), 'Counterexample B: route-less Turn 2 belonging to B must NOT be dropped on Turn 3')
       assert.ok(inv3Prompt.includes('R11_INV_B_TURN3_RESTORED'))
 
-      // (d) R12-P1-01: A model failure -> B resolveProjectMemory fs failure -> B recovery
+      // (d) A model failure -> B resolveProjectMemory fs failure -> B recovery
       //     MUST NOT relabel A's pending interval to B!
       const fsFailSession = await createSession(host, undefined, { meta: { cwd: r11Ws } })
       fsFailSession.append('request/header', { header: { config: { provider: 'fake', model: 'fake' } }, reason: 'initial' })
@@ -2357,7 +2357,7 @@ test('extraction survives compaction + later skipped turn, initializes restored 
       const fsRecReqs = requests.slice(beforeFsRec).filter((r) => r.purpose === 'memory-extraction')
       assert.equal(fsRecReqs.length, 1)
       const fsRecPrompt = JSON.stringify(fsRecReqs[0].messages)
-      assert.ok(!fsRecPrompt.includes('R12_FSFAIL_A_SECRET'), 'Round 12 R12-P1-01: fs failure under B never reassigns A pending history to B')
+      assert.ok(!fsRecPrompt.includes('R12_FSFAIL_A_SECRET'), 'fs failure under B never reassigns A pending history to B')
       assert.ok(fsRecPrompt.includes('R12_FSFAIL_B_TURN2'))
       assert.ok(fsRecPrompt.includes('R12_FSFAIL_B_TURN3'))
     } finally {
@@ -2366,7 +2366,7 @@ test('extraction survives compaction + later skipped turn, initializes restored 
     }
   }
 
-  // 16h) Round 11 R11-P2-01, R11-P2-02 & R11-P2-03:
+  // 16h) 
   //      (i) Real rc.2 lifecycle ordering (`turn/start` -> `agent/turn-stopping` -> `turn/end`) across
   //          20 consecutive disabled/failed turns keeps eventAt scans O(1) BOTH during the sequence
   //          AND on recovery (no stuck cursor from trailing `turn/end`)!
@@ -2395,7 +2395,7 @@ test('extraction survives compaction + later skipped turn, initializes restored 
         const beforeStopScans = rc2ScansDuringExcluded
         await fire('agent/turn-stopping', { agent: rc2OrderAgent, turn: tNo, signal: sig })
         const perTurnScans = rc2ScansDuringExcluded - beforeStopScans
-        assert.ok(perTurnScans <= 10, `Round 11 R11-P2-01: disabled turn ${tNo} under real rc.2 ordering scanned ${perTurnScans} events (must be O(1))`)
+        assert.ok(perTurnScans <= 10, `disabled turn ${tNo} under real rc.2 ordering scanned ${perTurnScans} events (must be O(1))`)
         rc2OrderSession.append('turn/end', { turn: tNo })
       }
       toggleSettings.memoryExtractionEnabled = true
@@ -2407,7 +2407,7 @@ test('extraction survives compaction + later skipped turn, initializes restored 
       model.queue.push({ text: '- RC2 order recovery fact.' })
       await fire('agent/turn-stopping', { agent: rc2OrderAgent, turn: 21, signal: sig })
       rc2OrderSession.append('turn/end', { turn: 21 })
-      assert.ok(rc2ScansDuringExcluded <= 12, `Round 11 R11-P2-01: recovery scan after 20 rc.2-ordered disabled turns stayed O(1) (${rc2ScansDuringExcluded})`)
+      assert.ok(rc2ScansDuringExcluded <= 12, `recovery scan after 20 rc.2-ordered disabled turns stayed O(1) (${rc2ScansDuringExcluded})`)
       const rc2RecoverReqs = requests.slice(beforeRc2Recover).filter((r) => r.purpose === 'memory-extraction')
       assert.equal(rc2RecoverReqs.length, 1)
       const rc2Prompt = JSON.stringify(rc2RecoverReqs[0].messages)
@@ -2418,7 +2418,7 @@ test('extraction survives compaction + later skipped turn, initializes restored 
       rc2OrderSession.eventAt = origRc2EventAt
     }
 
-    // (ii) R11-P2-02: Excluded fast-forward updates cached cwd from newest working-directory/change!
+    // (ii) Excluded fast-forward updates cached cwd from newest working-directory/change!
     const cwdWs = await temporary(t)
     const cwdSub = join(cwdWs, 'sub')
     await mkdir(cwdSub, { recursive: true })
@@ -2473,14 +2473,14 @@ test('extraction survives compaction + later skipped turn, initializes restored 
       assert.equal(
         requests.slice(beforeDirectRel).filter((r) => r.purpose === 'memory-extraction').length,
         0,
-        'Round 11 R11-P2-02: updated cached cwd from excluded turn lets relative direct memory write skip extraction',
+        'updated cached cwd from excluded turn lets relative direct memory write skip extraction',
       )
     } finally {
       toggleSettings.memoryExtractionEnabled = true
       host.sandboxPolicy.resolve = origPolCwd
     }
 
-    // (iii) R11-P2-03: Independent unseen-turn guard (Turn 1 has NO stopping hook -> disabled Turn 2 -> enabled Turn 3)
+    // (iii) Independent unseen-turn guard (Turn 1 has NO stopping hook -> disabled Turn 2 -> enabled Turn 3)
     const unseenSession = await createSession(host, undefined, { meta: { cwd: workspace } })
     unseenSession.append('request/header', { header: { config: { provider: 'fake', model: 'fake' } }, reason: 'initial' })
     sandbox.setSandboxMode(unseenSession, 'workspace-write')
@@ -2507,12 +2507,12 @@ test('extraction survives compaction + later skipped turn, initializes restored 
     const unseen3Reqs = requests.slice(beforeUnseen3).filter((r) => r.purpose === 'memory-extraction')
     assert.equal(unseen3Reqs.length, 1)
     const unseen3Prompt = JSON.stringify(unseen3Reqs[0].messages)
-    assert.ok(unseen3Prompt.includes('R11_UNSEEN_TURN1'), 'Round 11 R11-P2-03: unseen Turn 1 survives disabled Turn 2')
-    assert.ok(!unseen3Prompt.includes('R11_UNSEEN_DISABLED_TURN2'), 'Round 11 R11-P2-03: disabled Turn 2 stays excluded')
+    assert.ok(unseen3Prompt.includes('R11_UNSEEN_TURN1'), 'unseen Turn 1 survives disabled Turn 2')
+    assert.ok(!unseen3Prompt.includes('R11_UNSEEN_DISABLED_TURN2'), 'disabled Turn 2 stays excluded')
     assert.ok(unseen3Prompt.includes('R11_UNSEEN_RECOVER_TURN3'))
   }
 
-  // 16c) Round 6 P3-02 & Round 12 R12-P2-02: Repeated failed-agent turns (`agent/error` ->
+  // 16c) Repeated failed-agent turns (`agent/error` ->
   //      `agent/turn-stopping` -> `turn/end` in real rc.2 lifecycle ordering) advance cursor
   //      directly in O(1) BOTH during the failed sequence AND on recovery!
   {
@@ -2530,7 +2530,7 @@ test('extraction survives compaction + later skipped turn, initializes restored 
       await fire('agent/error', { agent: failAgent, turn: tNo })
       const beforeStopFail = scannedAfterFails
       await fire('agent/turn-stopping', { agent: failAgent, turn: tNo, signal: sig })
-      assert.ok(scannedAfterFails - beforeStopFail <= 10, `Round 12 R12-P2-02: failed turn ${tNo} scanned ${scannedAfterFails - beforeStopFail} events (must be O(1))`)
+      assert.ok(scannedAfterFails - beforeStopFail <= 10, `failed turn ${tNo} scanned ${scannedAfterFails - beforeStopFail} events (must be O(1))`)
       failSession.append('turn/end', { turn: tNo })
     }
     scannedAfterFails = 0
@@ -2542,10 +2542,10 @@ test('extraction survives compaction + later skipped turn, initializes restored 
     const afterFailsPrompt = JSON.stringify(requests.at(-1).messages)
     assert.ok(afterFailsPrompt.includes('RECOVERY_TURN_21'))
     assert.ok(!afterFailsPrompt.includes('FAILED_AGENT_TURN_1'))
-    assert.ok(scannedAfterFails <= 20, `Round 6 P3-02: recovery after 20 failed turns must stay O(1) (scanned ${scannedAfterFails})`)
+    assert.ok(scannedAfterFails <= 20, `recovery after 20 failed turns must stay O(1) (scanned ${scannedAfterFails})`)
   }
 
-  // 17) Round 3 P3-02: Caching confirmed cwd alongside transactional cursor prevents quadratic rescanning!
+  // 17) Caching confirmed cwd alongside transactional cursor prevents quadratic rescanning!
   const longSession = await createSession(host, undefined, { meta: { cwd: workspace } })
   longSession.append('request/header', { header: { config: { provider: 'fake', model: 'fake' } }, reason: 'initial' })
   longSession.append('working-directory/change', { cwd: workspace })
@@ -2566,7 +2566,7 @@ test('extraction survives compaction + later skipped turn, initializes restored 
     model.queue.push({ text: `- Long session fact ${tNo}.` })
     await fire('agent/turn-stopping', { agent: longAgent, turn: tNo, signal: sig })
     if (tNo >= 2) {
-      assert.ok(eventAtCalls <= 6, `Round 3 P3-02: turn ${tNo} scanned ${eventAtCalls} events (must be O(1) without rescanning committed prefix)`)
+      assert.ok(eventAtCalls <= 6, `turn ${tNo} scanned ${eventAtCalls} events (must be O(1) without rescanning committed prefix)`)
     }
   }
 })

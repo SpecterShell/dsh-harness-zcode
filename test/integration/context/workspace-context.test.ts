@@ -229,7 +229,7 @@ test('first pre-step after a model switch uses payload.modelSelection and worksp
   assert.equal(stillDeduped, '', 'unrelated system-reminder must not trigger duplicate workspace injection')
 })
 
-test('P1-10: disabling memory or deleting AGENTS.md emits explicit revocation even while # Environment stays present', async (t) => {
+test('disabling memory or deleting AGENTS.md emits explicit revocation even while # Environment stays present', async (t) => {
   const settingsState = {
     headless: false,
     memoryEnabled: true,
@@ -277,7 +277,7 @@ test('P1-10: disabling memory or deleting AGENTS.md emits explicit revocation ev
   assert.equal(await preStep(host, agent, { provider: 'fake', model: 'fake' }), '')
 })
 
-test('P2-09: legacy pre-upgrade workspace reminder without source tag emits explicit memory revocation when memory is disabled', async (t) => {
+test('legacy pre-upgrade workspace reminder without source tag emits explicit memory revocation when memory is disabled', async (t) => {
   const settingsState = {
     headless: false,
     memoryEnabled: false,
@@ -314,7 +314,7 @@ test('P2-09: legacy pre-upgrade workspace reminder without source tag emits expl
   assert.doesNotMatch(revoked, /legacy remembered fact/)
 })
 
-test('P2-08 / Round 5 P2-05: exact complete revocation suffix at EOF of AGENTS.md (no trailing memory) dedupes and detects suffix removal', async (t) => {
+test('exact complete revocation suffix at EOF of AGENTS.md (no trailing memory) dedupes and detects suffix removal', async (t) => {
   const settingsState = {
     headless: false,
     memoryEnabled: false,
@@ -338,7 +338,7 @@ test('P2-08 / Round 5 P2-05: exact complete revocation suffix at EOF of AGENTS.m
   // Confirm the literal revocation notice is genuinely the FINAL text of the assembled core body!
   assert.ok(
     first.endsWith(`${exactRevocationSuffix}\n</system-reminder>`),
-    'Round 5 P2-05: literal complete revocation suffix terminates core body with no trailing memory',
+    'literal complete revocation suffix terminates core body with no trailing memory',
   )
   agent.session.append(
     'user/message',
@@ -348,16 +348,16 @@ test('P2-08 / Round 5 P2-05: exact complete revocation suffix at EOF of AGENTS.m
 
   // Unchanged workspace MUST dedupe cleanly even when AGENTS.md literally ends with the exact revocation suffix!
   const second = await preStep(host, agent, { provider: 'fake', model: 'fake' })
-  assert.equal(second, '', 'Round 5 P2-05: literal complete revocation suffix at EOF must not trigger duplicate injection')
+  assert.equal(second, '', 'literal complete revocation suffix at EOF must not trigger duplicate injection')
 
   // Removing ONLY the literal suffix from AGENTS.md MUST inject a fresh reminder (proving `revoked=0` did NOT strip it!).
   await writeFile(agentsPath, baseAgentsBody, 'utf8')
   const afterRemoval = await preStep(host, agent, { provider: 'fake', model: 'fake' })
-  assert.match(afterRemoval, /Documenting exact reminder format:/, 'Round 5 P2-05: removing literal suffix produces fresh reminder')
+  assert.match(afterRemoval, /Documenting exact reminder format:/, 'removing literal suffix produces fresh reminder')
   assert.doesNotMatch(afterRemoval, /<!-- zcode:workspace-revocation -->/)
 })
 
-test('Round 5 P2-09 & P2-10: live host-backed instruction discovery (private-first, nearest wins, git-root stop, memory CRUD) and scope-accurate revocation', async (t) => {
+test('live host-backed instruction discovery (private-first, nearest wins, git-root stop, memory CRUD) and scope-accurate revocation', async (t) => {
   const outerRoot = await temporary(t)
   const fakeHome = join(outerRoot, 'home')
   const repoRoot = join(outerRoot, 'repo')
@@ -410,9 +410,9 @@ test('Round 5 P2-09 & P2-10: live host-backed instruction discovery (private-fir
 
   // 1) Private-first ordering, nearest nested workspace file wins, above-git-root excluded!
   const step1 = await preStep(host, agent, { provider: 'fake', model: 'fake' })
-  assert.ok(step1.indexOf('PRIVATE_USER_RULE') >= 0 && step1.indexOf('NESTED_OVERRIDE_RULE') > step1.indexOf('PRIVATE_USER_RULE'), 'P2-10: private precedes workspace')
-  assert.doesNotMatch(step1, /REPO_ROOT_RULE/, 'P2-10: nearest nested AGENTS.md wins over repo root')
-  assert.doesNotMatch(step1, /ABOVE_GIT_ROOT_EXCLUDED/, 'P2-10: discovery stops at .git root')
+  assert.ok(step1.indexOf('PRIVATE_USER_RULE') >= 0 && step1.indexOf('NESTED_OVERRIDE_RULE') > step1.indexOf('PRIVATE_USER_RULE'), 'private precedes workspace')
+  assert.doesNotMatch(step1, /REPO_ROOT_RULE/, 'nearest nested AGENTS.md wins over repo root')
+  assert.doesNotMatch(step1, /ABOVE_GIT_ROOT_EXCLUDED/, 'discovery stops at.git root')
   assert.match(step1, /MEMORY_V1/)
   session.append('user/message', createUserMessage({ content: [{ type: 'text', text: step1 }], source: { kind: 'user' } }), { surfaceOp: 'append' })
 
@@ -420,21 +420,21 @@ test('Round 5 P2-09 & P2-10: live host-backed instruction discovery (private-fir
   await unlink(nestedAgents)
   const step2 = await preStep(host, agent, { provider: 'fake', model: 'fake' })
   assert.match(step2, /PRIVATE_USER_RULE/)
-  assert.match(step2, /REPO_ROOT_RULE/, 'P2-10: deleting nested override falls back to repo-root AGENTS.md')
+  assert.match(step2, /REPO_ROOT_RULE/, 'deleting nested override falls back to repo-root AGENTS.md')
   assert.doesNotMatch(step2, /NESTED_OVERRIDE_RULE/)
   session.append('user/message', createUserMessage({ content: [{ type: 'text', text: step2 }], source: { kind: 'user' } }), { surfaceOp: 'append' })
 
   // 3) Same-size memory replacement invalidates snapshot via stat.version!
   await writeFile(memIndex, 'MEMORY_V2\n', 'utf8')
   const step3 = await preStep(host, agent, { provider: 'fake', model: 'fake' })
-  assert.match(step3, /MEMORY_V2/, 'P2-10: same-size MEMORY.md replacement invalidates snapshot')
+  assert.match(step3, /MEMORY_V2/, 'same-size MEMORY.md replacement invalidates snapshot')
   session.append('user/message', createUserMessage({ content: [{ type: 'text', text: step3 }], source: { kind: 'user' } }), { surfaceOp: 'append' })
 
-  // 4) Round 5 P2-09: Removing PRIVATE user instructions while workspace instructions remain
+  // 4) Removing PRIVATE user instructions while workspace instructions remain
   //    MUST revoke "private user instructions" specifically (NOT "workspace instructions"!).
   await unlink(userAgents)
   const step4 = await preStep(host, agent, { provider: 'fake', model: 'fake' })
-  assert.match(step4, /The previously provided private user instructions no longer apply\./, 'Round 5 P2-09: private removal names private user instructions')
+  assert.match(step4, /The previously provided private user instructions no longer apply\./, 'private removal names private user instructions')
   assert.doesNotMatch(step4, /previously provided workspace instructions no longer apply/i)
   assert.match(step4, /REPO_ROOT_RULE/)
   session.append('user/message', createUserMessage({ content: [{ type: 'text', text: step4 }], source: { kind: 'user' } }), { surfaceOp: 'append' })
@@ -448,29 +448,29 @@ test('Round 5 P2-09 & P2-10: live host-backed instruction discovery (private-fir
   const step6 = await preStep(host, agent, { provider: 'fake', model: 'fake' })
   assert.match(step6, /The previously provided workspace instructions and project memory no longer apply\./)
   assert.match(step6, /PRIVATE_USER_RULE_2/)
-  // Round 6 P2-04: With ALL in-repository AGENTS.md files removed, explicitly verify discovery
+  // With ALL in-repository AGENTS.md files removed, explicitly verify discovery
   // stops at `.git` root and NEVER surfaces `ABOVE_GIT_ROOT_EXCLUDED`!
-  assert.doesNotMatch(step6, /ABOVE_GIT_ROOT_EXCLUDED/, 'Round 6 P2-04: above-git-root AGENTS.md stays excluded even when no in-repo AGENTS.md exists')
+  assert.doesNotMatch(step6, /ABOVE_GIT_ROOT_EXCLUDED/, 'above-git-root AGENTS.md stays excluded even when no in-repo AGENTS.md exists')
   session.append('user/message', createUserMessage({ content: [{ type: 'text', text: step6 }], source: { kind: 'user' } }), { surfaceOp: 'append' })
   assert.equal(await preStep(host, agent, { provider: 'fake', model: 'fake' }), '')
 
-  // 6) Round 6 P2-04: After caching the memory-absent state, creating `MEMORY.md` immediately
+  // 6) After caching the memory-absent state, creating `MEMORY.md` immediately
   //    invalidates the cached snapshot on the next unchanged-model, unchanged-cwd pre-step!
   await writeFile(memIndex, 'MEMORY_CREATED_AFTER_ABSENT\n', 'utf8')
   const step7 = await preStep(host, agent, { provider: 'fake', model: 'fake' })
-  assert.match(step7, /MEMORY_CREATED_AFTER_ABSENT/, 'Round 6 P2-04: creating MEMORY.md after cached absence surfaces immediately')
+  assert.match(step7, /MEMORY_CREATED_AFTER_ABSENT/, 'creating MEMORY.md after cached absence surfaces immediately')
   session.append('user/message', createUserMessage({ content: [{ type: 'text', text: step7 }], source: { kind: 'user' } }), { surfaceOp: 'append' })
   assert.equal(await preStep(host, agent, { provider: 'fake', model: 'fake' }), '')
 
-  // 7) Round 6 P2-04: Remove private user instructions + project memory together (while workspace absent)!
+  // 7) Remove private user instructions + project memory together (while workspace absent)!
   await unlink(userAgents)
   await unlink(memIndex)
   const step8 = await preStep(host, agent, { provider: 'fake', model: 'fake' })
-  assert.match(step8, /The previously provided private user instructions and project memory no longer apply\./, 'Round 6 P2-04: private + memory revocation wording')
+  assert.match(step8, /The previously provided private user instructions and project memory no longer apply\./, 'private + memory revocation wording')
   session.append('user/message', createUserMessage({ content: [{ type: 'text', text: step8 }], source: { kind: 'user' } }), { surfaceOp: 'append' })
   assert.equal(await preStep(host, agent, { provider: 'fake', model: 'fake' }), '')
 
-  // 8) Round 6 P2-04: Restore BOTH private + workspace instructions (no memory), then remove BOTH together!
+  // 8) Restore BOTH private + workspace instructions (no memory), then remove BOTH together!
   await writeFile(userAgents, 'PRIVATE_BOTH\n', 'utf8')
   await writeFile(rootAgents, 'WORKSPACE_BOTH\n', 'utf8')
   const step9 = await preStep(host, agent, { provider: 'fake', model: 'fake' })
@@ -480,7 +480,7 @@ test('Round 5 P2-09 & P2-10: live host-backed instruction discovery (private-fir
   await unlink(userAgents)
   await unlink(rootAgents)
   const step10 = await preStep(host, agent, { provider: 'fake', model: 'fake' })
-  assert.match(step10, /The previously provided private user instructions and workspace instructions no longer apply\./, 'Round 6 P2-04: both instruction scopes revocation wording')
+  assert.match(step10, /The previously provided private user instructions and workspace instructions no longer apply\./, 'both instruction scopes revocation wording')
   assert.doesNotMatch(step10, /ABOVE_GIT_ROOT_EXCLUDED/)
   session.append('user/message', createUserMessage({ content: [{ type: 'text', text: step10 }], source: { kind: 'user' } }), { surfaceOp: 'append' })
   assert.equal(await preStep(host, agent, { provider: 'fake', model: 'fake' }), '')

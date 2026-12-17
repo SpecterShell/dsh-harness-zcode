@@ -108,7 +108,7 @@ function afterSummary(session: HostValue, summary: string): string {
 }
 
 test('the newest five of seven files read through the tool are restored', async (t) => {
-  const { host, session, agent, workspace, model } = await setup(t)
+  const { host, session, agent, workspace } = await setup(t)
   const names = ['a.txt', 'b.txt', 'c.txt', 'd.txt', 'e.txt', 'f.txt', 'g.txt']
   for (const name of names) await writeFile(join(workspace, name), `content of ${name}\n`, 'utf8')
   for (const [index, name] of names.entries()) {
@@ -130,7 +130,7 @@ test('the newest five of seven files read through the tool are restored', async 
 })
 
 test('instruction files and the memory index are never restored', async (t) => {
-  const { host, session, agent, workspace, model } = await setup(t)
+  const { host, session, agent, workspace } = await setup(t)
   await writeFile(join(workspace, 'AGENTS.md'), 'workspace instruction body\n', 'utf8')
   await mkdir(join(workspace, '.zcode/memory'), { recursive: true })
   await writeFile(join(workspace, '.zcode/memory/MEMORY.md'), 'memory index body\n', 'utf8')
@@ -148,7 +148,7 @@ test('instruction files and the memory index are never restored', async (t) => {
 })
 
 test('a file over the per-file cap becomes a reference notice', async (t) => {
-  const { host, session, agent, workspace, model } = await setup(t)
+  const { host, session, agent, workspace } = await setup(t)
   await writeFile(join(workspace, 'big.txt'), 'x'.repeat(6_000 * 4), 'utf8')
   await read(host, agent, 'call-big', join(workspace, 'big.txt'))
 
@@ -192,7 +192,7 @@ test('a summary truncated at the token cap fails closed', async (t) => {
 })
 
 test('a second compaction restores current disk content', async (t) => {
-  const { host, session, agent, workspace, model } = await setup(t)
+  const { host, session, agent, workspace } = await setup(t)
   await writeFile(join(workspace, 'a.txt'), 'first version of a\n', 'utf8')
   await read(host, agent, 'call-a', join(workspace, 'a.txt'))
   await (await compactionOf(host)).compactNow(agent, new AbortController().signal)

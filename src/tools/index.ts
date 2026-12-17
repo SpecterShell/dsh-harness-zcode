@@ -780,7 +780,7 @@ export function countNewlinesMonotonic(
 /**
  * Stores a match entry on a parsed record, bounding only an individual pathological
  * line to `MAX_GREP_CARD_BYTES` so memory stays bounded while earlier pages NEVER
- * consume the serialized card budget of later paginated pages (P2-07).
+ * consume the serialized card budget of later paginated pages.
  */
 function pushRawCardMatch(record: ParsedGrepRecord, lineNumber: number, line: string): void {
   const rawBytes = Buffer.byteLength(line, "utf8");
@@ -1172,7 +1172,7 @@ export function parseRgJsonContent(
     if (event.type === "match") {
       if (options.onlyMatching && Array.isArray(data.submatches)) {
         // Preserve original ripgrep bytes (`data.lines.bytes`) when present so
-        // invalid UTF-8 sequences never shift submatch byte offsets (P2-11).
+        // invalid UTF-8 sequences never shift submatch byte offsets.
         const rawBuf =
           typeof data.lines?.bytes === "string"
             ? Buffer.from(data.lines.bytes, "base64")
@@ -1505,7 +1505,7 @@ async function readLargeFileRange(
 
     // Enforce remaining output byte budget dynamically on EVERY requested line once
     // `pending` actually exceeds the untruncated budget. Defer truncation when a
-    // provisional trailing `\r` might be the first half of a CRLF split across chunks (P2-02).
+    // provisional trailing `\r` might be the first half of a CRLF split across chunks.
     if (!budgetExhausted && !limitReached && currentLineIdx >= startZeroBased && pending.length > 0) {
       const lineNo = currentLineIdx + 1;
       const sepBytes = outputLines.length > 0 ? 1 : 0;
@@ -1541,7 +1541,7 @@ async function readLargeFileRange(
 
   if (!budgetExhausted && !limitReached && !reachedEof) {
     // Hit READ_MAX_SCAN_BYTES before EOF.
-    // Treat zero consumed bytes from the first requested line as an unreached offset (P2-03).
+    // Treat zero consumed bytes from the first requested line as an unreached offset.
     if (
       currentLineIdx < startZeroBased ||
       (outputLines.length === 0 && pending.length === 0 && !sawBytesInCurrentLine)
@@ -2399,7 +2399,7 @@ function registerSearchTools(ctx: Context, touches: ZCodeFileTouches): void {
         // Enforce MAX_GREP_MODEL_BYTES strictly on whole filename boundaries.
         // Reserve truncation-suffix space upfront ONLY if truncation is already known;
         // otherwise accumulate against the full budget and pop trailing entries only if
-        // the page actually overflows (never discarding a fitting full page, P2-06).
+        // the page actually overflows (never discarding a fitting full page).
         const suffixBytes = Buffer.byteLength("\n… output truncated", "utf8");
         const keptFilenames: string[] = [];
         const keptCanonical: string[] = [];

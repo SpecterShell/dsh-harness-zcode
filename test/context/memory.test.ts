@@ -72,7 +72,7 @@ test('frontmatter stripping handles BOM, CRLF, empty frontmatter, preserves inde
   const unclosed = formatProjectMemoryIndexContent('---\nkey: val\n- kept\n')
   assert.ok(unclosed.text.startsWith('---\nkey: val'), 'unclosed frontmatter is left untouched')
 
-  // P2-06: Truncated input ending exactly at closing `---` with no trailing newline must NOT strip
+  // Truncated input ending exactly at closing `---` with no trailing newline must NOT strip
   // frontmatter (the real line may continue with trailing junk), and all-comment truncated input
   // must preserve `truncated: true`.
   const truncatedFence = formatProjectMemoryIndexContent('---\ntitle: example\n---', { inputTruncated: true })
@@ -105,13 +105,13 @@ test('top-level HTML comments are stripped while comments inside fenced code blo
   assert.ok(!formatted.text.includes('top-level comment'))
   assert.ok(!formatted.text.includes('line comment'))
   assert.ok(!formatted.text.includes('first'))
-  assert.ok(!formatted.text.includes('private comment'), 'P2-07: consecutive mixed single-line + multiline comment must be stripped')
+  assert.ok(!formatted.text.includes('private comment'), 'consecutive mixed single-line + multiline comment must be stripped')
   assert.ok(formatted.text.includes('- visible entry'))
   assert.ok(formatted.text.includes('<!-- inside backtick fence -->'))
   assert.ok(formatted.text.includes('<!-- inside tilde fence -->'))
   assert.ok(formatted.text.includes('<!-- unclosed trailing comment'))
 
-  // P2-07: Unterminated fenced code block preserves HTML comments inside it.
+  // Unterminated fenced code block preserves HTML comments inside it.
   const unterminatedFence = formatProjectMemoryIndexContent('```html\n<!-- inside unterminated fence -->\nline\n')
   assert.ok(unterminatedFence.text.includes('<!-- inside unterminated fence -->'))
 })
@@ -149,7 +149,7 @@ test('enforces 200-line, 25000-char, and hard byte limits inclusive of warning f
   assert.ok(Buffer.byteLength(tiny.text, 'utf8') <= 10)
   assert.ok(!tiny.text.includes('\uFFFD'))
 
-  // P2-08: renderBoundedMemoryIndex includes `<system-reminder>` framing within byte, 200-line, and 25,000-char caps.
+  // renderBoundedMemoryIndex includes `<system-reminder>` framing within byte, 200-line, and 25,000-char caps.
   const longRoot = `/workspace/${'deep-nested-dir/'.repeat(12)}.zcode/memory`
   const boundedRendered = renderBoundedMemoryIndex(longRoot, manyLines, { budgetBytes: 600 })
   assert.ok(boundedRendered.startsWith('<system-reminder>\nProject memory index for '))
@@ -165,12 +165,12 @@ test('enforces 200-line, 25000-char, and hard byte limits inclusive of warning f
   // Tiny budget smaller than framing alone returns empty string instead of exceeding budgetBytes.
   assert.equal(renderBoundedMemoryIndex(longRoot, '- hello\n', { budgetBytes: 20 }), '')
 
-  // P2-05: POSIX workspace path containing embedded newlines STILL strictly obeys 200-line, 25,000-char, and byte caps.
+  // POSIX workspace path containing embedded newlines STILL strictly obeys 200-line, 25,000-char, and byte caps.
   const multilineRoot = '/workspace/dir-line1\ndir-line2\ndir-line3/.zcode/memory'
   const multilineRendered = renderBoundedMemoryIndex(multilineRoot, manyLines, { budgetBytes: 64 * 1024 })
   assert.ok(
     multilineRendered.split('\n').length <= 200,
-    `P2-05: multiline path rendered ${multilineRendered.split('\n').length} lines (must be <= 200)`,
+    `multiline path rendered ${multilineRendered.split('\n').length} lines (must be <= 200)`,
   )
   assert.ok(multilineRendered.length <= 25_000)
   assert.ok(Buffer.byteLength(multilineRendered, 'utf8') <= 64 * 1024)

@@ -199,7 +199,7 @@ await test('the patch declares the four exact ZCode preset identities and compos
     'skill',
   ])
 
-  // Verify realistic existing-profile overlay and host `applyEntryPatches` override semantics (P2-08):
+  // Verify realistic existing-profile overlay and host `applyEntryPatches` override semantics:
   // 1) Overlaying cordis.patch.yml onto an existing profile preserves existing presets and user plugins.
   // 2) Patching an existing preset's entry-level property (e.g. `disabled`) preserves nested config/isolation.
   // 3) Patching a nested group entry directly by id (the host-supported way in `cordis-plugin-include`
@@ -279,7 +279,7 @@ await test('the patch declares the four exact ZCode preset identities and compos
     'cordis-plugin-include replaces non-group config wholesale rather than deep-merging',
   )
 
-  // Round 4 P2-05: Supported full-config customization of an existing resolved ZCode creator preset
+  // Supported full-config customization of an existing resolved ZCode creator preset
   // preserves its complete composition (`description`/`order` updated, both compaction isolation keys,
   // `suppressHarnessContext: false`, `command-compact`, `zcodeObservationPolicy`, creator tools).
   const baseCreator = overlaidRows.find((row: HostValue) => row.id === 'preset-zcode-creator')
@@ -611,7 +611,7 @@ await test('the real registry mounts all scopes and enforces their inherited-too
   assert.ok((await visible(extended)).includes('late_non_overlap'), 'extended scopes accept late non-overlapping tools')
   assert.ok(!(await visible(strict)).includes('late_non_overlap'), 'strict scopes mask late inherited tools')
 
-  // Round 4 P2-05: Mount a real customized ZCode creator entry (updated description/order, full composition
+  // Mount a real customized ZCode creator entry (updated description/order, full composition
   // preserved) via applyEntryPatches into the live AgentPreset registry and verify its visible tools & prompt!
   const baseCreatorRow = rows.find((row: HostValue) => row.id === 'preset-zcode-creator')
   const patchedCustom = applyEntryPatches(rows, [
@@ -636,7 +636,7 @@ await test('the real registry mounts all scopes and enforces their inherited-too
   assert.deepEqual(
     await visible(customCreatorAgent),
     [...ZCODE_TOOLS, ...SEARCH_TOOLS, ...SKILL_TOOLS, ...DELEGATION_TOOLS, ...INSPECT_TOOLS, 'web_search'].sort(),
-    'Round 4 P2-05: mounted customized creator retains exact expected visible tool set',
+    'mounted customized creator retains exact expected visible tool set',
   )
   const customCreatorPrompt = await host.systemPrompt.assemble({ scope: scopeOf(customCreatorAgent.ctx), agent: customCreatorAgent })
   assert.ok(customCreatorPrompt.contexts.some((c: HostValue) => c.name === 'harness:source'), 'mounted customized creator preserves harness:source')
