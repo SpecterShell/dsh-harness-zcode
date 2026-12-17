@@ -12,7 +12,6 @@ export const MEMORY_INDEX_LINE_LIMIT = 200;
 export const MEMORY_INDEX_CHARACTER_LIMIT = 25_000;
 const OMITTED_LINE_PREVIEW_MAX_CHARS = 80;
 const OMITTED_LINE_PREVIEW_ELLIPSIS = "…";
-const HTML_COMMENT_PATTERN = /<!--[\s\S]*?-->/gu;
 
 export interface MemoryResolverFs {
   resolve(path: string, options?: { cwd?: string; signal?: AbortSignal }): Promise<unknown>;
@@ -410,6 +409,26 @@ function stripLeadingFrontmatter(content: string, inputTruncated = false): strin
   return content;
 }
 
+function stripClosedHtmlComments(raw: string): string {
+  let out = "";
+  let cursor = 0;
+  while (cursor < raw.length) {
+    const start = raw.indexOf("<!--", cursor);
+    if (start < 0) {
+      out += raw.slice(cursor);
+      break;
+    }
+    const end = raw.indexOf("-->", start + 4);
+    if (end < 0) {
+      out += raw.slice(cursor);
+      break;
+    }
+    out += raw.slice(cursor, start);
+    cursor = end + 3;
+  }
+  return out;
+}
+
 /**
  * Strips top-level Markdown HTML comments using upstream ZCode's exact `marked`
  * `Lexer({ gfm: false })` tokenization so comments inside lists, blockquotes,
@@ -422,7 +441,7 @@ function stripTopLevelHtmlComments(content: string): string {
     if (token.type === "html") {
       const trimmedToken = token.raw.trimStart();
       if (trimmedToken.startsWith("<!--") && trimmedToken.includes("-->")) {
-        const withoutComments = token.raw.replace(HTML_COMMENT_PATTERN, "");
+        const withoutComments = stripClosedHtmlComments(token.raw);
         if (withoutComments.trim().length > 0) result += withoutComments;
         continue;
       }

@@ -146,11 +146,32 @@ When you are using compact - please focus on test output and code changes. Inclu
 </example>
 `;
 
-const ANALYSIS_BLOCK = /<analysis>[\s\S]*?<\/analysis>/;
-const SUMMARY_BLOCK = /<summary>([\s\S]*?)<\/summary>/;
 const LINE_START_SUMMARY_TAG = /^[ \t]*<summary>/m;
 const PRESERVED_MESSAGES_NOTE =
   "The messages after this summary are the most recent messages from before compaction, kept verbatim. The summary was written without seeing them, so something it says has not happened yet may already have happened in them.";
+
+function stripFirstAnalysisBlock(text: string): string {
+  const start = text.indexOf("<analysis>");
+  if (start < 0) return text;
+  const end = text.indexOf("</analysis>", start + "<analysis>".length);
+  if (end < 0) return text;
+  return text.slice(0, start) + text.slice(end + "</analysis>".length);
+}
+
+function findFirstSummaryBlock(
+  text: string,
+): { readonly start: number; readonly end: number; readonly content: string } | undefined {
+  const start = text.indexOf("<summary>");
+  if (start < 0) return undefined;
+  const contentStart = start + "<summary>".length;
+  const close = text.indexOf("</summary>", contentStart);
+  if (close < 0) return undefined;
+  return {
+    start,
+    end: close + "</summary>".length,
+    content: text.slice(contentStart, close),
+  };
+}
 
 class CompactionAbortedError extends Error {
   constructor(message = "Compaction summary aborted") {
@@ -176,19 +197,21 @@ export function selectCompactSummaryText(result: {
 }
 
 export function hasCompactSummaryBlock(text: string): boolean {
-  const withoutAnalysis = text.replace(ANALYSIS_BLOCK, "");
-  return SUMMARY_BLOCK.test(withoutAnalysis) || LINE_START_SUMMARY_TAG.test(withoutAnalysis);
+  const withoutAnalysis = stripFirstAnalysisBlock(text);
+  return findFirstSummaryBlock(withoutAnalysis) !== undefined || LINE_START_SUMMARY_TAG.test(withoutAnalysis);
 }
 
 export function formatCompactSummary(text: string | undefined): string {
   let formatted = text?.trim() ?? "";
   if (!formatted) return "";
 
-  formatted = formatted.replace(ANALYSIS_BLOCK, "");
-  const summaryMatch = formatted.match(SUMMARY_BLOCK);
+  formatted = stripFirstAnalysisBlock(formatted);
+  const summaryMatch = findFirstSummaryBlock(formatted);
   if (summaryMatch) {
-    const summary = summaryMatch[1] || "";
-    formatted = formatted.replace(SUMMARY_BLOCK, () => `Summary:\n${summary.trim()}`);
+    formatted =
+      formatted.slice(0, summaryMatch.start) +
+      `Summary:\n${summaryMatch.content.trim()}` +
+      formatted.slice(summaryMatch.end);
   }
 
   return formatted.replace(/\n\n+/g, "\n\n").trim();

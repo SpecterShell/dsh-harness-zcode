@@ -187,13 +187,23 @@ export function isSafeGitConfig(configText: string): boolean {
       continue;
     }
     if (currentSection === undefined) return false;
-    const entryMatch = /^([A-Za-z0-9-]+)(?:\s*=\s*(.*))?$/u.exec(line);
-    if (!entryMatch) return false;
-    const key = entryMatch[1]!.toLowerCase();
+    const eqIndex = line.indexOf("=");
+    const rawKey = (eqIndex >= 0 ? line.slice(0, eqIndex) : line).trimEnd();
+    if (!/^[A-Za-z0-9-]+$/u.test(rawKey)) return false;
+    const key = rawKey.toLowerCase();
     const allowedKeys = SAFE_GIT_CONFIG_KEYS[currentSection];
     if (!allowedKeys || !allowedKeys.has(key)) return false;
     if (currentSection === "core" && key === "repositoryformatversion") {
-      const val = (entryMatch[2] ?? "").replace(/[#;].*$/u, "").trim();
+      const rawVal = eqIndex >= 0 ? line.slice(eqIndex + 1).trimStart() : "";
+      const hashIdx = rawVal.indexOf("#");
+      const semiIdx = rawVal.indexOf(";");
+      const commentIdx =
+        hashIdx >= 0 && semiIdx >= 0
+          ? Math.min(hashIdx, semiIdx)
+          : hashIdx >= 0
+            ? hashIdx
+            : semiIdx;
+      const val = (commentIdx >= 0 ? rawVal.slice(0, commentIdx) : rawVal).trim();
       if (val !== "0") return false;
     }
   }
