@@ -238,8 +238,8 @@ test('concurrent extractions retry on version conflict without losing facts, and
     s.append('turn/end', { turn: 1 })
     return s
   }
-  const sessionA = await makeSession('remember A')
-  const sessionB = await makeSession('remember B')
+  const sessionA = await makeSession('remember project fact A')
+  const sessionB = await makeSession('remember project fact B')
 
   // Run both extractions concurrently: optimistic write intent + retry must keep both facts.
   await Promise.all([runTurn(host, agentFor(sessionA)), runTurn(host, agentFor(sessionB))])
@@ -249,7 +249,7 @@ test('concurrent extractions retry on version conflict without losing facts, and
 
   // Simulate a prior MEMORY.md write failure by clearing MEMORY.md while FACTS.md remains.
   await writeFile(join(workspace, '.zcode/memory/MEMORY.md'), '', 'utf8')
-  const sessionC = await makeSession('no new facts')
+  const sessionC = await makeSession('confirm no new facts here')
   await runTurn(host, agentFor(sessionC))
   const repairedIndex = await readFile(join(workspace, '.zcode/memory/MEMORY.md'), 'utf8')
   assert.match(repairedIndex, /FACTS\.md/, 'missing index entry must be repaired even when no new facts are extracted')
@@ -273,7 +273,7 @@ test('concurrent extractions retry on version conflict without losing facts, and
   sessionD.append('working-directory/change', { cwd: workspace })
   setSandboxMode(sessionD, 'workspace-write')
   sessionD.append('turn/start', { turn: 1 })
-  sessionD.append('user/message', createUserMessage({ content: [{ type: 'text', text: 'remember D' }], source: { kind: 'user' } }), { surfaceOp: 'append' })
+  sessionD.append('user/message', createUserMessage({ content: [{ type: 'text', text: 'remember project fact D' }], source: { kind: 'user' } }), { surfaceOp: 'append' })
   sessionD.append('turn/end', { turn: 1 })
   await runTurn(host, { ...agentFor(sessionD), options: { provider: 'fake-d', model: 'fake' } })
   const finalFacts = await readFile(join(workspace, '.zcode/memory/FACTS.md'), 'utf8')

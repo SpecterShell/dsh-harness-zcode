@@ -116,7 +116,7 @@ test('the newest five of seven files read through the tool are restored', async 
   }
 
   await (await compactionOf(host)).compactNow(agent, new AbortController().signal)
-  const restored = afterSummary(session, model.summary)
+  const restored = afterSummary(session, 'The prior work is summarized here.')
 
   for (const name of ['c.txt', 'd.txt', 'e.txt', 'f.txt', 'g.txt']) {
     assert.match(restored, new RegExp(`content of ${name}`), `${name} was not restored`)
@@ -140,7 +140,7 @@ test('instruction files and the memory index are never restored', async (t) => {
   await read(host, agent, 'call-code', join(workspace, 'code.ts'))
 
   await (await compactionOf(host)).compactNow(agent, new AbortController().signal)
-  const restored = afterSummary(session, model.summary)
+  const restored = afterSummary(session, 'The prior work is summarized here.')
 
   assert.match(restored, /export const value = 1/, 'the ordinary read file was not restored')
   assert.doesNotMatch(restored, /workspace instruction body/, 'an instruction file was restored')
@@ -153,7 +153,7 @@ test('a file over the per-file cap becomes a reference notice', async (t) => {
   await read(host, agent, 'call-big', join(workspace, 'big.txt'))
 
   await (await compactionOf(host)).compactNow(agent, new AbortController().signal)
-  const restored = afterSummary(session, model.summary)
+  const restored = afterSummary(session, 'The prior work is summarized here.')
 
   assert.match(restored, /too large to include/, 'no reference notice for the oversize file')
   assert.doesNotMatch(restored, /x{400}/, 'the oversize body was restored inline')
@@ -196,12 +196,12 @@ test('a second compaction restores current disk content', async (t) => {
   await writeFile(join(workspace, 'a.txt'), 'first version of a\n', 'utf8')
   await read(host, agent, 'call-a', join(workspace, 'a.txt'))
   await (await compactionOf(host)).compactNow(agent, new AbortController().signal)
-  assert.match(afterSummary(session, model.summary), /first version of a/)
+  assert.match(afterSummary(session, 'The prior work is summarized here.'), /first version of a/)
 
   await writeFile(join(workspace, 'a.txt'), 'second version of a\n', 'utf8')
   await read(host, agent, 'call-a2', join(workspace, 'a.txt'))
   await (await compactionOf(host)).compactNow(agent, new AbortController().signal)
 
-  const restored = afterSummary(session, model.summary)
+  const restored = afterSummary(session, 'The prior work is summarized here.')
   assert.match(restored, /second version of a/, 'the second compaction restored stale content')
 })

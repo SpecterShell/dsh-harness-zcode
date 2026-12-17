@@ -15,8 +15,9 @@ const { Context } = await native('cordis')
 const { Loader, Group } = await native('cordis-plugin-loader')
 const { applyEntryPatches } = await native('cordis-plugin-include')
 const { loadOverlayPatches } = await native('dsh-app-boot')
-const { SystemPrompt } = await native('dsh-system-prompt')
+const { SystemPrompt, renderPrompt } = await native('dsh-system-prompt')
 const { ToolsService } = await native('dsh-tools')
+const { ToolStep } = await native('dsh-tools/pipeline')
 const executor = await native('dsh-tool-registry-native')
 const { SessionProjectionRegistry } = await native('dsh-session-projection')
 const { LocalFileSystem } = await native('dsh-fs-local')
@@ -164,6 +165,24 @@ await test('the patch declares the four exact ZCode preset identities and compos
     'read', 'write', 'edit', 'apply_patch', 'glob', 'grep', 'bash', 'pwsh',
   ])
   assert.ok(ptc.config.plugins.some((row: HostValue) => row.id === 'tool-registry-ptc'))
+  const strictContext = strict.config.plugins.find((row: HostValue) => row.id === 'context')
+  const ptcContext = ptc.config.plugins.find((row: HostValue) => row.id === 'context')
+  const creatorContext = creator.config.plugins.find((row: HostValue) => row.id === 'context')
+  assert.deepEqual(
+    ptcContext.config.find((row: HostValue) => row.id === 'zcode-context').config,
+    { completePersona: false, suppressHarnessContext: true },
+    'zcode-ptc sets completePersona: false and suppressHarnessContext: true explicitly',
+  )
+  assert.deepEqual(
+    creatorContext.config.find((row: HostValue) => row.id === 'zcode-context').config,
+    { suppressHarnessContext: false },
+    'zcode-creator sets suppressHarnessContext: false on its own context group',
+  )
+  assert.equal(
+    strictContext.config.find((row: HostValue) => row.id === 'zcode-context').config,
+    undefined,
+    'creator context config does not mutate the shared zcode-context anchor',
+  )
   assert.ok(creator.config.plugins.some((row: HostValue) => row.id === 'tool-cordis'))
   assert.ok(creator.config.plugins.some((row: HostValue) => row.id === 'tool-plugin-manager'))
   assert.ok(creator.config.plugins.some((row: HostValue) => row.id === 'tool-plugin-market'))
@@ -179,6 +198,120 @@ await test('the patch declares the four exact ZCode preset identities and compos
     'plugin_market',
     'skill',
   ])
+
+  // Verify realistic existing-profile overlay and host `applyEntryPatches` override semantics (P2-08):
+  // 1) Overlaying cordis.patch.yml onto an existing profile preserves existing presets and user plugins.
+  // 2) Patching an existing preset's entry-level property (e.g. `disabled`) preserves nested config/isolation.
+  // 3) Patching a nested group entry directly by id (the host-supported way in `cordis-plugin-include`
+  //    to override a nested plugin config without replacing the parent group's `config` array) updates
+  //    only that target entry while preserving sibling plugins and isolation settings.
+  const existingProfile: PresetRow[] = [
+    {
+      id: 'preset-standard',
+      name: '@deepseek-ai/dsh-agent-preset',
+      config: { id: 'standard', name: 'Standard', order: 1, plugins: [{ id: 'std-tools', name: '@deepseek-ai/dsh-tools' }] },
+    },
+    {
+      id: 'user-custom-plugin',
+      name: 'custom-user-plugin',
+      config: { flag: true },
+    },
+    {
+      id: 'user-group',
+      name: 'cordis:group',
+      group: true,
+      isolate: { customSvc: true },
+      config: [
+        { id: 'user-child-a', name: 'example:a', config: { keep: 1 } },
+        { id: 'user-child-b', name: 'example:b', config: { keep: 2 } },
+      ],
+    },
+  ]
+  const overlaid = applyEntryPatches(existingProfile, [
+    ...loadOverlayPatches('zcode-test', patchPath),
+    { id: 'preset-zcode-creator', disabled: true },
+    { id: 'user-child-a', config: { keep: 99 } },
+  ])
+  const overlaidRows = Array.isArray(overlaid) ? overlaid : overlaid.data
+  assert.deepEqual(
+    overlaidRows.find((row: HostValue) => row.id === 'preset-standard'),
+    existingProfile[0],
+    'overlaying cordis.patch.yml onto an existing profile preserves existing presets untouched',
+  )
+  assert.deepEqual(
+    overlaidRows.find((row: HostValue) => row.id === 'user-custom-plugin'),
+    existingProfile[1],
+    'overlaying cordis.patch.yml onto an existing profile preserves unrelated user plugins',
+  )
+  const patchedGroup = overlaidRows.find((row: HostValue) => row.id === 'user-group')
+  assert.deepEqual(patchedGroup?.isolate, { customSvc: true }, 'patching nested group child preserves parent group isolation')
+  assert.deepEqual(patchedGroup?.config[0]?.config, { keep: 99 }, 'nested child id patch updates target child config')
+  assert.deepEqual(patchedGroup?.config[1]?.config, { keep: 2 }, 'nested child id patch preserves sibling child config')
+  const overriddenCreator = overlaidRows.find((row: HostValue) => row.id === 'preset-zcode-creator')
+  assert.equal(overriddenCreator?.disabled, true, 'partial entry override applies disabled flag')
+  assert.equal(overriddenCreator?.config.id, 'zcode-creator', 'partial entry override preserves preset config')
+  const overriddenCreatorContext = overriddenCreator?.config.plugins.find((p: HostValue) => p.id === 'context')
+  assert.deepEqual(
+    overriddenCreatorContext?.isolate,
+    { compaction: true, microcompaction: true },
+    'partial entry override preserves nested context group isolation',
+  )
+  assert.deepEqual(
+    overriddenCreatorContext?.config.find((p: HostValue) => p.id === 'zcode-context')?.config,
+    { suppressHarnessContext: false },
+    'partial entry override preserves nested zcode-context settings',
+  )
+  assert.deepEqual(
+    overriddenCreator?.config.plugins.find((p: HostValue) => p.id === 'zcode-files')?.isolate,
+    { zcodeObservationPolicy: true },
+    'partial entry override preserves nested zcode-files isolation',
+  )
+  // Also establish host `applyEntryPatches` contract explicitly: replacing `config` on a non-group
+  // preset entry replaces `config` wholesale (DSH does not deep-merge non-group `config`), so
+  // profile-level preset customization must supply the full preset config or patch entry-level keys.
+  const wholesaleCheck = applyEntryPatches(overlaidRows, [
+    { id: 'preset-zcode-creator', config: { description: 'Only description' } },
+  ])
+  const wholesaleRows = Array.isArray(wholesaleCheck) ? wholesaleCheck : wholesaleCheck.data
+  assert.deepEqual(
+    wholesaleRows.find((row: HostValue) => row.id === 'preset-zcode-creator')?.config,
+    { description: 'Only description' },
+    'cordis-plugin-include replaces non-group config wholesale rather than deep-merging',
+  )
+
+  // Round 4 P2-05: Supported full-config customization of an existing resolved ZCode creator preset
+  // preserves its complete composition (`description`/`order` updated, both compaction isolation keys,
+  // `suppressHarnessContext: false`, `command-compact`, `zcodeObservationPolicy`, creator tools).
+  const baseCreator = overlaidRows.find((row: HostValue) => row.id === 'preset-zcode-creator')
+  assert.ok(baseCreator, 'base creator entry exists')
+  const customizedProfile = applyEntryPatches(overlaidRows, [
+    {
+      id: 'preset-zcode-creator',
+      disabled: false,
+      config: {
+        ...baseCreator.config,
+        description: 'Custom ZCode Creator Description',
+        order: 99,
+      },
+    },
+  ])
+  const customizedRows = Array.isArray(customizedProfile) ? customizedProfile : customizedProfile.data
+  const customizedCreator = customizedRows.find((row: HostValue) => row.id === 'preset-zcode-creator')
+  assert.equal(customizedCreator?.disabled, false)
+  assert.equal(customizedCreator?.config.description, 'Custom ZCode Creator Description')
+  assert.equal(customizedCreator?.config.order, 99)
+  const customCtx = customizedCreator?.config.plugins.find((p: HostValue) => p.id === 'context')
+  assert.deepEqual(customCtx?.isolate, { compaction: true, microcompaction: true })
+  assert.deepEqual(customCtx?.config.find((p: HostValue) => p.id === 'zcode-context')?.config, {
+    suppressHarnessContext: false,
+  })
+  assert.ok(customCtx?.config.some((p: HostValue) => p.id === 'command-compact'), 'customized creator retains command-compact')
+  assert.deepEqual(customizedCreator?.config.plugins.find((p: HostValue) => p.id === 'zcode-files')?.isolate, {
+    zcodeObservationPolicy: true,
+  })
+  assert.ok(customizedCreator?.config.plugins.some((p: HostValue) => p.id === 'tool-cordis'))
+  assert.ok(customizedCreator?.config.plugins.some((p: HostValue) => p.id === 'tool-plugin-manager'))
+  assert.ok(customizedCreator?.config.plugins.some((p: HostValue) => p.id === 'tool-plugin-market'))
 })
 
 await test('the real registry mounts all scopes and enforces their inherited-tool contracts', { timeout: 60_000 }, async t => {
@@ -296,7 +429,10 @@ await test('the real registry mounts all scopes and enforces their inherited-too
     expected.map(([id, name, order]) => [id, name, order, undefined]),
   )
 
-  for (const name of ['working_directory', 'web_search', 'mcp__demo__search', 'read', 'bash', 'skill']) {
+  const ptcRow = rows.find((row: HostValue) => row.id === 'preset-zcode-ptc')
+  const deniedPtcTools: string[] = ptcRow.config.plugins.find((row: HostValue) => row.id === 'surface').config.deny
+  assert.equal(deniedPtcTools.length, 8, 'preset-zcode-ptc declares all 8 denied overlapping host tools')
+  for (const name of ['working_directory', 'web_search', 'mcp__demo__search', 'skill', ...deniedPtcTools]) {
     host.tools.register(hostTool(name))
   }
 
@@ -390,8 +526,16 @@ await test('the real registry mounts all scopes and enforces their inherited-too
     'the preset-scoped policy does not change filesystem intent outside a ZCode composition',
   )
 
+  const removeHarnessCtx = host.systemPrompt.context({ name: 'harness:source', order: 200, text: 'DSH checkout', interpolate: false })
+  const removeWebCtx = host.systemPrompt.context({ name: 'app:web-surface', order: 210, text: 'DSH web', interpolate: false })
+  t.after(() => { removeHarnessCtx(); removeWebCtx() })
+
   const creator = await createAgent('zcode-creator-agent')
   await presets.mount(creator.ctx, 'zcode-creator')
+  const creatorPrompt = await host.systemPrompt.assemble({ scope: scopeOf(creator.ctx), agent: creator })
+  const creatorContextNames = creatorPrompt.contexts.map((entry: HostValue) => entry.name)
+  assert.ok(creatorContextNames.includes('harness:source'), 'zcode-creator preserves harness:source')
+  assert.ok(creatorContextNames.includes('app:web-surface'), 'zcode-creator preserves app:web-surface')
   assert.deepEqual(
     await visible(creator),
     [
@@ -406,20 +550,54 @@ await test('the real registry mounts all scopes and enforces their inherited-too
   const ptc = await createAgent('zcode-ptc-agent')
   await presets.mount(ptc.ctx, 'zcode-ptc')
   assert.deepEqual(await visible(ptc), ['run_code'], 'PTC exposes one direct program transport')
+  const ptcStep = ToolStep.capture(host.tools, ptc)
+  const ptcPrompt = await host.systemPrompt.assemble({
+    scope: scopeOf(ptc.ctx),
+    agent: ptc,
+    toolStep: ptcStep,
+  })
+  const ptcContextNames = ptcPrompt.contexts.map((entry: HostValue) => entry.name)
+  assert.ok(!ptcContextNames.includes('harness:source'), 'zcode-ptc suppresses harness:source')
+  assert.ok(!ptcContextNames.includes('app:web-surface'), 'zcode-ptc suppresses app:web-surface')
+  const ptcPromptText = renderPrompt(ptcPrompt)
+  const toolArgsMapMatch = /interface ToolArgsMap \{([\s\S]*?)\n\}/u.exec(ptcPromptText)
+  assert.ok(toolArgsMapMatch, 'PTC prompt must declare interface ToolArgsMap SDK bindings')
+  const toolArgsMapBody = toolArgsMapMatch[1]!
+  for (const allowedName of ZCODE_TOOLS) {
+    assert.match(
+      toolArgsMapBody,
+      new RegExp(`^\\s+${allowedName}:\\s*\\{`, 'mu'),
+      `PTC ToolArgsMap declares permitted ZCode tool ${allowedName}`,
+    )
+  }
+  for (const deniedName of deniedPtcTools) {
+    assert.doesNotMatch(
+      toolArgsMapBody,
+      new RegExp(`^\\s+${deniedName}:\\s*`, 'mu'),
+      `PTC ToolArgsMap omits denied host tool ${deniedName}`,
+    )
+  }
   const result = await host.tools.execute({
     calls: [{
       type: 'tool-call',
       id: 'ptc-read-proof',
       name: 'run_code',
       arguments: JSON.stringify({
-        description: 'Read fixture through ZCode tool',
-        code: `const result = await tools.Read({ file_path: ${JSON.stringify(readable)} });\nconsole.log(result.content);`,
+        description: 'Read fixture through ZCode tool and verify every denied host tool is absent at runtime',
+        code: `const result = await tools.Read({ file_path: ${JSON.stringify(readable)} });\nconst deniedNames = ${JSON.stringify(deniedPtcTools)};\nconst presentDenied = deniedNames.filter((name) => typeof tools[name] !== 'undefined');\nconsole.log(JSON.stringify({ text: result.content, presentDenied }));`,
       }),
     }],
     agent: ptc,
+    toolStep: ptcStep,
     signal: new AbortController().signal,
   })
-  assert.match(JSON.stringify(result), /visible through nested ZCode Read/u)
+  const ptcOutputText = result.results[0].result.content
+    .filter((block: HostValue) => block.type === 'text')
+    .map((block: HostValue) => block.text)
+    .join('')
+  const ptcPayload = JSON.parse(ptcOutputText)
+  assert.match(ptcPayload.text, /visible through nested ZCode Read/u)
+  assert.deepEqual(ptcPayload.presentDenied, [], 'every denied overlapping host tool must be absent from PTC runtime tools')
 
   await settingsFiber.update({ searchMode: 'tools', surfaceAllow: 'web_search' })
   host.emit('settings/document-updated', '@spectershell/dsh-harness-zcode', 1)
@@ -432,4 +610,34 @@ await test('the real registry mounts all scopes and enforces their inherited-too
   host.tools.register(hostTool('late_non_overlap'))
   assert.ok((await visible(extended)).includes('late_non_overlap'), 'extended scopes accept late non-overlapping tools')
   assert.ok(!(await visible(strict)).includes('late_non_overlap'), 'strict scopes mask late inherited tools')
+
+  // Round 4 P2-05: Mount a real customized ZCode creator entry (updated description/order, full composition
+  // preserved) via applyEntryPatches into the live AgentPreset registry and verify its visible tools & prompt!
+  const baseCreatorRow = rows.find((row: HostValue) => row.id === 'preset-zcode-creator')
+  const patchedCustom = applyEntryPatches(rows, [
+    {
+      id: 'preset-zcode-creator',
+      config: { ...baseCreatorRow.config, id: 'zcode-creator-custom', description: 'Customized Live Creator', order: 99 },
+    },
+  ])
+  const patchedCustomRows = Array.isArray(patchedCustom) ? patchedCustom : patchedCustom.data
+  const customCreatorRow = patchedCustomRows.find((row: HostValue) => row.id === 'preset-zcode-creator')
+  await loader.create({
+    id: 'preset-zcode-creator-custom',
+    name: 'cordis:agent-preset',
+    config: { ...customCreatorRow.config, plugins: builtinRows(customCreatorRow.config.plugins, bindings) },
+  })
+  await loader.await()
+  const customCreatorEntry = (await presets.list()).find((entry: HostValue) => entry.id === 'zcode-creator-custom')
+  assert.equal(customCreatorEntry?.description, 'Customized Live Creator')
+  assert.equal(customCreatorEntry?.order, 99)
+  const customCreatorAgent = await createAgent('zcode-creator-custom-agent')
+  await presets.mount(customCreatorAgent.ctx, 'zcode-creator-custom')
+  assert.deepEqual(
+    await visible(customCreatorAgent),
+    [...ZCODE_TOOLS, ...SEARCH_TOOLS, ...SKILL_TOOLS, ...DELEGATION_TOOLS, ...INSPECT_TOOLS, 'web_search'].sort(),
+    'Round 4 P2-05: mounted customized creator retains exact expected visible tool set',
+  )
+  const customCreatorPrompt = await host.systemPrompt.assemble({ scope: scopeOf(customCreatorAgent.ctx), agent: customCreatorAgent })
+  assert.ok(customCreatorPrompt.contexts.some((c: HostValue) => c.name === 'harness:source'), 'mounted customized creator preserves harness:source')
 })

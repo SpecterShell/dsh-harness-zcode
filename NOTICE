@@ -1,23 +1,62 @@
-This product includes system prompt text copied verbatim from ZCode
-(https://github.com/zai-org/ZCode), commit
-fec975905a2abd4c07e35c40d51fa097a2258ec9 (sync v3.18.2). That code is
-licensed under the Apache License, Version 2.0.
+This product includes system prompt, compaction prompt, and tool description
+text copied verbatim or adapted from ZCode (https://github.com/zai-org/ZCode),
+commit 82a618d43999f50b22115cfba5d602ec2c6b9e8b (v4.2.0). That code is licensed
+under the Apache License, Version 2.0.
 
-The persona in src/context/index.ts copies three blocks from
-apps/zcode-cli/packages/core/src/context/sections/identity.ts in that commit:
+1. Verbatim upstream text:
+   - src/context/index.ts (`PERSONA`):
+     apps/zcode-cli/packages/core/src/context/sections/identity.ts
+     (`DEFAULT_AGENT_IDENTITY`, `SECURITY_NOTICE`, `buildHarnessBlock(false)`)
+   - src/context/index.ts (`DYNAMIC_BEHAVIOR`, `CONTEXT_MANAGEMENT`,
+     `FINISHING_WORK`, `MEMORY_NOTES`):
+     apps/zcode-cli/packages/core/src/context/dynamic-sections.ts
+     (`COMMUNICATION_PROMPT`, `PRONOUNS_PROMPT`, `ACTION_CAUTION_PROMPT`,
+     `CONTEXT_MANAGEMENT_PROMPT`, `ACT_DONT_REDERIVE_PROMPT`,
+     `FINISHING_WORK_PROMPT`, `MEMORY_NOTES_PROMPT`)
+   - src/context/index.ts (`UNTRUSTED_DOWNLOADS_NOTE`, Bash `# Environment`
+     and clean/dirty `# gitStatus` framing):
+     apps/zcode-cli/packages/core/src/context/sections/env-info.ts
+   - src/context/compaction.ts (`NO_TOOLS_PREAMBLE`, `BASE_COMPACT_PROMPT`,
+     `NO_TOOLS_TRAILER`, summary message framing):
+     apps/zcode-cli/packages/core/src/compact/prompt.ts
+   - src/context/microcompaction.ts (`MICROCOMPACT_CLEARED_TEXT`):
+     apps/zcode-cli/packages/core/src/compact/microcompact.ts
+   - src/tools/index.ts (`EDIT_PROVIDER_DESCRIPTION`,
+     `WRITE_PROVIDER_DESCRIPTION`, `GREP_TOOL_DESCRIPTION`, and freshness
+     suffixes):
+     apps/zcode-cli/packages/core/src/tool/handlers/{edit,write,grep}.ts
 
-  src/context/index.ts (the PERSONA constant)
-    identity.ts DEFAULT_AGENT_IDENTITY (the stable agent intro)
-    identity.ts SECURITY_NOTICE (the security notice)
-    identity.ts buildHarnessBlock (the "# Harness" block, in its
-      mid-conversation `<system-reminder>` variant)
+2. Behavioral parity & adapted descriptions:
+   - src/tools/index.ts (`Read` description adapted from `handlers/read.ts`
+     omitting unsupported video/PDF lines; `Bash` description adapted from
+     `handlers/bash-prompt.ts` omitting unsupported `run_in_background`/`adb`
+     lines; `Read` 1-based offset, warnings, and bounded chunked reading;
+     `Bash` output rendering and `formatBashTimeoutDuration`; `Grep` flags and
+     20 KB byte budget).
+   - src/context/memory.ts (`MEMORY.md` frontmatter/comment stripping via
+     `marked` `Lexer({ gfm: false })` and 200-line / 25,000-char warning footer
+     from `memory/index-content.ts`, plus DSH's hard UTF-8 byte budget
+     inclusive of framing).
+   - src/context/compaction.ts (`selectCompactSummaryText`,
+     `hasCompactSummaryBlock`, `formatCompactSummary`, and
+     `buildCompactSummaryMessage` matching `compact/prompt.ts`) and
+     src/context/microcompaction.ts (grouped tool-result clearing, compactable
+     tool filter, media/error skips).
 
-The remaining persona and prompt text in this package is original work.
-
-The behavior this preset reproduces was otherwise designed by reading the
-ZCode source. Reading informed the design; beyond the persona blocks above,
-no ZCode source code, prompt text or documentation is copied or ported. The
-upstream source references are in the tool, compression and memory guides.
+3. DSH-specific adaptations:
+   - Filesystem access, sandbox policies, observation guards, session storage,
+     image attachment persistence, and shell execution are delegated to DeepSeek
+     Harness 0.3.x host services.
+   - src/context/index.ts & src/context/memory.ts: PowerShell shell guidance
+     note in `# Environment` (DSH runs PowerShell on Windows instead of
+     `cmd.exe`), plus 8 KiB bounded and sandbox-isolated `# gitStatus`
+     truncation/omission guards and narrow neutralization of reserved harness
+     framing delimiters (`<system-reminder>`, `</system-reminder>`,
+     `<!-- zcode:...`) and embedded newlines in untrusted Git text and
+     displayed filesystem paths.
+   - src/context/compaction.ts: per-session 3-failure circuit breaker recovery
+     policy (5-minute cooldown, 16,384-token growth threshold, half-open probe,
+     and successful manual `/compact` reset).
 
 This package is written against the DeepSeek Harness plugin API. The API type
 declarations used at build time come from the installed DeepSeek Harness

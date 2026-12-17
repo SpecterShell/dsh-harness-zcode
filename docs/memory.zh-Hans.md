@@ -15,13 +15,13 @@
 
 ## 加载
 
-每次请求时，预设读取 `MEMORY.md` 并把它作为系统提醒注入上下文，供模型回忆已记录的事实。注入的文本受 `memoryMaxBytes` 约束，默认为 32768 个 UTF-8 字节。索引超过预算时，超出部分被截断并附加截断说明。索引文件不存在时，不注入任何内容。
+每次请求时，预设通过轻量的 `stat` `(path, size, version)` 指纹检查指令与记忆文件，磁盘修改会立即使缓存快照失效。当 `MEMORY.md` 存在时，预设通过 `ctx.fs.readByteRange` 读取有界前缀，剥离 UTF-8 BOM、闭合的 YAML frontmatter（`---`）以及顶层 HTML 注释（保留代码块围栏内的注释），并将注入文本限制在 200 行、25,000 个字符以及 `memoryMaxBytes` 个 UTF-8 字节（默认 32768，含警告页脚）以内。索引文件不存在时，不注入任何内容。
 
 ## 持久化
 
-提取在符合条件的交互轮次结束后运行。它读取最近的对话，向模型请求持久事实，把它们合并进 `FACTS.md` 而不重复已有条目，并确保 `MEMORY.md` 指向事实文件。写入经由会话的沙箱策略。
+提取在符合条件的交互轮次结束后运行。它直接从仅追加的会话事件日志（`session.eventAt(seq)`）读取未处理轮次，避免中间压缩遮蔽先前提取失败的轮次；恢复的会话在宿主 `session/end-seed` 标记之后初始化游标；去重提示仅发送至多 16 KiB 的已有事实节选，而写入时始终与磁盘上完整的 `FACTS.md` 合并，并确保 `MEMORY.md` 指向事实文件。所有写入与父目录创建均仅通过宿主 `ctx.fs.writeText` 经由会话沙箱策略完成。事务游标在每个提取批次成功提交后推进，或在已完成区间内无合格轮次、仅有可安全排除的禁用/失败轮次时推进，或在工作区/记忆目录变更时推进到新目标下界，避免将旧目标的未处理历史文本重定向到新目标。
 
-三种情况会跳过提取：`headless` 开启时、该轮已直接写入记忆时，以及该轮失败时。提取并非每轮都运行。
+以下情况会按轮次跳过提取：`headless` 开启、该轮合格用户文本少于 3 个词、该轮已成功直接写入或编辑记忆根目录，或该轮失败。提取并非每轮都运行。
 
 ## 默认值
 
@@ -36,7 +36,7 @@
 
 ## 限制
 
-上游 ZCode 将 `MEMORY.md` 限制在 200 行、25000 个字符以内。负责提取记忆的子 agent 要求用户文本至少有三个符合条件的词，当前轮次已直接写入记忆时会跳过提取。写入工具只能修改记忆目录。本预设采用上文列出的字节上限和提取条件。[上游索引限制](https://github.com/zai-org/ZCode/blob/fec975905a2abd4c07e35c40d51fa097a2258ec9/apps/zcode-cli/packages/core/src/memory/index-content.ts) · [提取规则](https://github.com/zai-org/ZCode/blob/fec975905a2abd4c07e35c40d51fa097a2258ec9/apps/zcode-cli/packages/core/src/memory/extraction.ts)
+上游 ZCode 将 `MEMORY.md` 限制在 200 行、25,000 个字符以内，要求用户文本至少有三个符合条件的词，并在当前轮次已直接写入记忆时跳过提取。本预设遵循同样的行数、字符数和轮次规则，并结合 `memoryMaxBytes` UTF-8 字节上限与宿主沙箱写入管线。[上游索引限制](https://github.com/zai-org/ZCode/blob/82a618d43999f50b22115cfba5d602ec2c6b9e8b/apps/zcode-cli/packages/core/src/memory/index-content.ts) · [提取规则](https://github.com/zai-org/ZCode/blob/82a618d43999f50b22115cfba5d602ec2c6b9e8b/apps/zcode-cli/packages/core/src/memory/extraction.ts)
 
 - 记忆按工作区隔离。在一个工作区记录的事实在另一个工作区不可见。
 - 注入的索引有上限。超过 `memoryMaxBytes` 时，超出部分不注入。

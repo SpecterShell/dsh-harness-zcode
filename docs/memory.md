@@ -15,13 +15,13 @@ Extraction and injection resolve the same memory root from the sandbox policy's 
 
 ## Loading
 
-On each request the preset reads `MEMORY.md` and injects it into context as a system reminder containing the recorded facts. The injected text is bounded by `memoryMaxBytes`, 32768 UTF-8 bytes by default. When the index exceeds the budget, the excess is cut and a truncation note is appended. If the index file does not exist, nothing is injected.
+On each request the preset checks discovered instruction and memory files via lightweight `stat` `(path, size, version)` fingerprints so edits on disk invalidate cached snapshots immediately. When `MEMORY.md` exists, the preset reads a bounded prefix via `ctx.fs.readByteRange`, strips any UTF-8 BOM, closed YAML frontmatter (`---`), and top-level HTML comments (leaving comments inside fenced code blocks intact), and caps the injected output at 200 lines, 25,000 characters, and `memoryMaxBytes` UTF-8 bytes (32768 by default) inclusive of the warning footer. If the index file does not exist, nothing is injected.
 
 ## Persistence
 
-Extraction runs after an eligible interactive turn ends. It reads the recent conversation, asks the model for durable facts, merges them into `FACTS.md` without duplicating existing entries, and makes sure `MEMORY.md` points at the facts file. Writes go through the session's sandbox policy.
+Extraction runs after an eligible interactive turn ends. It reads unprocessed turns directly from the append-only session event log (`session.eventAt(seq)`) so intermediate compaction does not hide an earlier turn whose extraction failed, initializes restored sessions right after the host `session/end-seed` marker, sends a bounded 16 KiB excerpt of existing facts for deduplication while merging new facts into the complete on-disk `FACTS.md`, and makes sure `MEMORY.md` points at the facts file. All writes and parent directory creation go exclusively through host `ctx.fs.writeText` under the session's sandbox policy. The transactional cursor advances per committed extraction batch, when a completed interval has no eligible turns or only safely excluded disabled/failed turns, or when a destination change establishes a new lower boundary so historical prose from a prior workspace or memory directory is never redirected into a different destination.
 
-Extraction is skipped in three cases: when `headless` is on, when the turn already wrote memory directly, and when the turn failed. It does not run on every turn.
+Extraction is skipped per turn when `headless` is on, when the turn has fewer than 3 words of eligible user prose, when the turn already succeeded in writing or editing inside the memory root, or when the turn failed. It does not run on every turn.
 
 ## Defaults
 
@@ -36,7 +36,7 @@ Extraction is skipped in three cases: when `headless` is on, when the turn alrea
 
 ## Limitations
 
-Upstream ZCode caps `MEMORY.md` at 200 lines and 25,000 characters. Its extraction subagent needs at least three words of eligible user prose and skips turns that already wrote memory. Its write tools are scoped to the memory directory. The preset uses the byte budget and turn rules described above. [Upstream index limits](https://github.com/zai-org/ZCode/blob/fec975905a2abd4c07e35c40d51fa097a2258ec9/apps/zcode-cli/packages/core/src/memory/index-content.ts) · [Extraction rules](https://github.com/zai-org/ZCode/blob/fec975905a2abd4c07e35c40d51fa097a2258ec9/apps/zcode-cli/packages/core/src/memory/extraction.ts)
+Upstream ZCode caps `MEMORY.md` at 200 lines and 25,000 characters, requires at least three words of eligible user prose, and skips turns that already wrote memory directly. This preset applies the same line, character, and turn rules alongside the `memoryMaxBytes` UTF-8 cap and host sandbox write pipeline. [Upstream index limits](https://github.com/zai-org/ZCode/blob/82a618d43999f50b22115cfba5d602ec2c6b9e8b/apps/zcode-cli/packages/core/src/memory/index-content.ts) · [Extraction rules](https://github.com/zai-org/ZCode/blob/82a618d43999f50b22115cfba5d602ec2c6b9e8b/apps/zcode-cli/packages/core/src/memory/extraction.ts)
 
 - Memory is per workspace. Facts recorded in one workspace are not visible in another.
 - The injected index is bounded. When it exceeds `memoryMaxBytes`, the excess is not injected.

@@ -93,6 +93,7 @@ test('a split-cwd sibling receives the index and the link resolves to the fact',
     reason: 'initial',
   })
   sandbox.setSandboxMode(authorSession, 'workspace-write')
+  authorSession.append('turn/start', { turn: 1 })
   authorSession.append(
     'user/message',
     createUserMessage({
@@ -101,6 +102,7 @@ test('a split-cwd sibling receives the index and the link resolves to the fact',
     }),
     { surfaceOp: 'append' },
   )
+  authorSession.append('turn/end', { turn: 1 })
   const author = agentFor(authorSession)
   const signal = new AbortController().signal
   await host.workingDirectory.set(author, authorCwd, signal)

@@ -8,7 +8,7 @@
  *    workspace is rejected instead of read.
  */
 import assert from 'node:assert/strict'
-import { mkdir, writeFile } from 'node:fs/promises'
+import { mkdir, unlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import test from 'node:test'
 import type { TestContext } from 'node:test'
@@ -80,7 +80,7 @@ async function preStep(
     .join('\n')
 }
 
-test('a resumed pre-step injects the persisted workspace context, not fresh text', async (t) => {
+test('pre-step reuses persisted snapshot when files are unchanged and invalidates on edits', async (t) => {
   const { host, session, agent, workspace } = await setup(t)
   await writeFile(join(workspace, 'AGENTS.md'), 'rule one: keep the changelog\n', 'utf8')
 
@@ -92,12 +92,21 @@ test('a resumed pre-step injects the persisted workspace context, not fresh text
   assert.equal(snapshotRecords.length, 1, 'the first pre-step persisted no prompt snapshot record')
   assert.equal(snapshotRecords[0].ignorable, true, 'the prompt snapshot record is not replay-safe')
 
-  // The project document changes; a resumed step must keep the recorded text.
-  await writeFile(join(workspace, 'AGENTS.md'), 'rule two: rewrite the changelog\n', 'utf8')
-  const resumed = await preStep(host, agent)
+  // Unchanged files on disk reuse the cached snapshot without writing another record.
+  const unchanged = await preStep(host, agent)
+  assert.match(unchanged, /rule one/)
+  const afterUnchanged = session
+    .snapshotEvents()
+    .filter((event: HostValue) => event.type === context.PROMPT_SNAPSHOT_EVENT)
+  assert.equal(afterUnchanged.length, 1, 'unchanged files reuse the persisted prompt snapshot')
 
-  assert.match(resumed, /rule one/, 'the resumed step lost the persisted workspace context')
-  assert.doesNotMatch(resumed, /rule two/, 'the resumed step recomputed the workspace context')
+  // Same-size edit on disk invalidates the discovery-backed snapshot via stat.version.
+  await new Promise(resolve => setTimeout(resolve, 25))
+  await writeFile(join(workspace, 'AGENTS.md'), 'rule two: keep the changelog\n', 'utf8')
+  const refreshed = await preStep(host, agent)
+
+  assert.match(refreshed, /rule two/, 'an edited instruction file invalidates the snapshot')
+  assert.doesNotMatch(refreshed, /rule one/, 'stale instruction content must not persist after edit')
 })
 
 test('the memory read stays rooted at the policy workspace root after a cwd change', async (t) => {
@@ -218,4 +227,261 @@ test('first pre-step after a model switch uses payload.modelSelection and worksp
   }), { surfaceOp: 'append' })
   const stillDeduped = await preStep(host, agent, { provider: 'fake', model: 'fake-v2' })
   assert.equal(stillDeduped, '', 'unrelated system-reminder must not trigger duplicate workspace injection')
+})
+
+test('P1-10: disabling memory or deleting AGENTS.md emits explicit revocation even while # Environment stays present', async (t) => {
+  const settingsState = {
+    headless: false,
+    memoryEnabled: true,
+    memoryExtractionEnabled: true,
+    compactionEnabled: true,
+    microcompactionEnabled: false,
+    compactionThreshold: 0.9,
+    microcompactionThreshold: 0.7,
+    memoryMaxBytes: 32 * 1024,
+    workspaceMemoryRoot: '.zcode/memory',
+  }
+  const { host, agent, workspace } = await setup(t, settingsState)
+  const { createUserMessage } = await native('dsh-llm')
+  const agentsPath = join(workspace, 'AGENTS.md')
+  await writeFile(agentsPath, 'active-rule-1\n', 'utf8')
+  await mkdir(join(workspace, '.zcode/memory'), { recursive: true })
+  await writeFile(join(workspace, '.zcode/memory/MEMORY.md'), 'active-memory-1\n', 'utf8')
+
+  const first = await preStep(host, agent, { provider: 'fake', model: 'fake' })
+  assert.match(first, /active-rule-1/)
+  assert.match(first, /active-memory-1/)
+  agent.session.append('user/message', createUserMessage({ content: [{ type: 'text', text: first }], source: { kind: 'user' } }), { surfaceOp: 'append' })
+
+  // 1) Partial removal: disable memory while AGENTS.md and # Environment remain -> explicit memory revocation!
+  settingsState.memoryEnabled = false
+  const memoryRemoved = await preStep(host, agent, { provider: 'fake', model: 'fake' })
+  assert.match(memoryRemoved, /# Environment/)
+  assert.match(memoryRemoved, /active-rule-1/)
+  assert.doesNotMatch(memoryRemoved, /active-memory-1/)
+  assert.match(memoryRemoved, /previously provided project memory no longer applies/i)
+  agent.session.append('user/message', createUserMessage({ content: [{ type: 'text', text: memoryRemoved }], source: { kind: 'user' } }), { surfaceOp: 'append' })
+
+  // Subsequent unchanged step must NOT re-emit a duplicate reminder.
+  assert.equal(await preStep(host, agent, { provider: 'fake', model: 'fake' }), '')
+
+  // 2) Delete last AGENTS.md while # Environment stays -> explicit instruction revocation!
+  await unlink(agentsPath)
+  const instructionsRemoved = await preStep(host, agent, { provider: 'fake', model: 'fake' })
+  assert.match(instructionsRemoved, /# Environment/)
+  assert.doesNotMatch(instructionsRemoved, /active-rule-1/)
+  assert.match(instructionsRemoved, /previously provided workspace instructions no longer apply/i)
+  agent.session.append('user/message', createUserMessage({ content: [{ type: 'text', text: instructionsRemoved }], source: { kind: 'user' } }), { surfaceOp: 'append' })
+
+  // Subsequent unchanged step must NOT re-emit a duplicate reminder.
+  assert.equal(await preStep(host, agent, { provider: 'fake', model: 'fake' }), '')
+})
+
+test('P2-09: legacy pre-upgrade workspace reminder without source tag emits explicit memory revocation when memory is disabled', async (t) => {
+  const settingsState = {
+    headless: false,
+    memoryEnabled: false,
+    memoryExtractionEnabled: true,
+    compactionEnabled: true,
+    microcompactionEnabled: false,
+    compactionThreshold: 0.9,
+    microcompactionThreshold: 0.7,
+    memoryMaxBytes: 32 * 1024,
+    workspaceMemoryRoot: '.zcode/memory',
+  }
+  const { host, agent, workspace } = await setup(t, settingsState)
+  const { createUserMessage } = await native('dsh-llm')
+
+  // Simulate a persisted pre-upgrade workspace reminder lacking `<!-- zcode:sources ... -->`
+  // that used the previous `Project memory index for <root>:` renderer framing.
+  const legacyReminder = [
+    '<system-reminder>',
+    '<!-- zcode:workspace-context -->',
+    `Project memory index for ${join(workspace, '.zcode/memory')}:`,
+    '',
+    '- legacy remembered fact',
+    '</system-reminder>',
+  ].join('\n')
+  agent.session.append(
+    'user/message',
+    createUserMessage({ content: [{ type: 'text', text: legacyReminder }], source: { kind: 'user' } }),
+    { surfaceOp: 'append' },
+  )
+
+  const revoked = await preStep(host, agent, { provider: 'fake', model: 'fake' })
+  assert.match(revoked, /# Environment/, 'environment section remains present')
+  assert.match(revoked, /previously provided project memory no longer applies/i, 'legacy memory reminder must trigger explicit memory revocation')
+  assert.doesNotMatch(revoked, /legacy remembered fact/)
+})
+
+test('P2-08 / Round 5 P2-05: exact complete revocation suffix at EOF of AGENTS.md (no trailing memory) dedupes and detects suffix removal', async (t) => {
+  const settingsState = {
+    headless: false,
+    memoryEnabled: false,
+    memoryExtractionEnabled: true,
+    compactionEnabled: true,
+    microcompactionEnabled: false,
+    compactionThreshold: 0.9,
+    microcompactionThreshold: 0.7,
+    memoryMaxBytes: 32 * 1024,
+    workspaceMemoryRoot: '.zcode/memory',
+  }
+  const { host, agent, workspace } = await setup(t, settingsState)
+  const { createUserMessage } = await native('dsh-llm')
+  const exactRevocationSuffix = '\n<!-- zcode:workspace-revocation -->\nThe previously provided project memory no longer applies.'
+  const baseAgentsBody = 'Documenting exact reminder format:'
+  const agentsPath = join(workspace, 'AGENTS.md')
+  await writeFile(agentsPath, `${baseAgentsBody}${exactRevocationSuffix}`, 'utf8')
+
+  const first = await preStep(host, agent, { provider: 'fake', model: 'fake' })
+  assert.match(first, /revoked=0 -->/)
+  // Confirm the literal revocation notice is genuinely the FINAL text of the assembled core body!
+  assert.ok(
+    first.endsWith(`${exactRevocationSuffix}\n</system-reminder>`),
+    'Round 5 P2-05: literal complete revocation suffix terminates core body with no trailing memory',
+  )
+  agent.session.append(
+    'user/message',
+    createUserMessage({ content: [{ type: 'text', text: first }], source: { kind: 'user' } }),
+    { surfaceOp: 'append' },
+  )
+
+  // Unchanged workspace MUST dedupe cleanly even when AGENTS.md literally ends with the exact revocation suffix!
+  const second = await preStep(host, agent, { provider: 'fake', model: 'fake' })
+  assert.equal(second, '', 'Round 5 P2-05: literal complete revocation suffix at EOF must not trigger duplicate injection')
+
+  // Removing ONLY the literal suffix from AGENTS.md MUST inject a fresh reminder (proving `revoked=0` did NOT strip it!).
+  await writeFile(agentsPath, baseAgentsBody, 'utf8')
+  const afterRemoval = await preStep(host, agent, { provider: 'fake', model: 'fake' })
+  assert.match(afterRemoval, /Documenting exact reminder format:/, 'Round 5 P2-05: removing literal suffix produces fresh reminder')
+  assert.doesNotMatch(afterRemoval, /<!-- zcode:workspace-revocation -->/)
+})
+
+test('Round 5 P2-09 & P2-10: live host-backed instruction discovery (private-first, nearest wins, git-root stop, memory CRUD) and scope-accurate revocation', async (t) => {
+  const outerRoot = await temporary(t)
+  const fakeHome = join(outerRoot, 'home')
+  const repoRoot = join(outerRoot, 'repo')
+  const nestedCwd = join(repoRoot, 'packages', 'app')
+  await mkdir(join(fakeHome, '.zcode'), { recursive: true })
+  await mkdir(join(repoRoot, '.git'), { recursive: true })
+  await mkdir(nestedCwd, { recursive: true })
+  await mkdir(join(repoRoot, '.zcode', 'memory'), { recursive: true })
+
+  // Place an instruction file ABOVE the git root (must be excluded!), plus private, repo-root, and nested files.
+  await writeFile(join(outerRoot, 'AGENTS.md'), 'ABOVE_GIT_ROOT_EXCLUDED\n', 'utf8')
+  const userAgents = join(fakeHome, '.zcode', 'AGENTS.md')
+  const rootAgents = join(repoRoot, 'AGENTS.md')
+  const nestedAgents = join(nestedCwd, 'AGENTS.md')
+  const memIndex = join(repoRoot, '.zcode', 'memory', 'MEMORY.md')
+  await writeFile(userAgents, 'PRIVATE_USER_RULE\n', 'utf8')
+  await writeFile(rootAgents, 'REPO_ROOT_RULE\n', 'utf8')
+  await writeFile(nestedAgents, 'NESTED_OVERRIDE_RULE\n', 'utf8')
+  await writeFile(memIndex, 'MEMORY_V1\n', 'utf8')
+
+  const prevHome = process.env.HOME
+  const prevUserProfile = process.env.USERPROFILE
+  process.env.HOME = fakeHome
+  process.env.USERPROFILE = fakeHome
+  t.after(() => {
+    if (prevHome === undefined) delete process.env.HOME
+    else process.env.HOME = prevHome
+    if (prevUserProfile === undefined) delete process.env.USERPROFILE
+    else process.env.USERPROFILE = prevUserProfile
+  })
+
+  const { createUserMessage } = await native('dsh-llm')
+  const host = new Context() as HostValue
+  t.after(() => host.fiber.dispose())
+  await mountSessions(host)
+  await mount(host, SessionProjectionRegistry)
+  await mount(host, LlmRuntime)
+  await mount(host, TokenMeter)
+  await mount(host, SystemPrompt)
+  await mount(host, LocalFileSystem, { cwd: repoRoot })
+  await mount(host, WorkingDirectoryService, { defaultDirectory: nestedCwd })
+  await mount(host, SandboxPolicyService, { mode: 'workspace-write', workspaceRoot: repoRoot })
+  const origResolve = host.sandboxPolicy.resolve.bind(host.sandboxPolicy)
+  host.sandboxPolicy.resolve = (req: HostValue) => ({ ...origResolve(req), workspaceRoot: repoRoot })
+  await mount(host, context, {})
+
+  const session = await createSession(host, undefined, { meta: { cwd: nestedCwd } })
+  session.append('working-directory/change', { cwd: nestedCwd })
+  const agent = { id: session.id, session, options: { provider: 'fake', model: 'fake' }, ctx: { fiber: { assertActive() {} } } }
+
+  // 1) Private-first ordering, nearest nested workspace file wins, above-git-root excluded!
+  const step1 = await preStep(host, agent, { provider: 'fake', model: 'fake' })
+  assert.ok(step1.indexOf('PRIVATE_USER_RULE') >= 0 && step1.indexOf('NESTED_OVERRIDE_RULE') > step1.indexOf('PRIVATE_USER_RULE'), 'P2-10: private precedes workspace')
+  assert.doesNotMatch(step1, /REPO_ROOT_RULE/, 'P2-10: nearest nested AGENTS.md wins over repo root')
+  assert.doesNotMatch(step1, /ABOVE_GIT_ROOT_EXCLUDED/, 'P2-10: discovery stops at .git root')
+  assert.match(step1, /MEMORY_V1/)
+  session.append('user/message', createUserMessage({ content: [{ type: 'text', text: step1 }], source: { kind: 'user' } }), { surfaceOp: 'append' })
+
+  // 2) Delete nested override -> falls back immediately to repo-root AGENTS.md!
+  await unlink(nestedAgents)
+  const step2 = await preStep(host, agent, { provider: 'fake', model: 'fake' })
+  assert.match(step2, /PRIVATE_USER_RULE/)
+  assert.match(step2, /REPO_ROOT_RULE/, 'P2-10: deleting nested override falls back to repo-root AGENTS.md')
+  assert.doesNotMatch(step2, /NESTED_OVERRIDE_RULE/)
+  session.append('user/message', createUserMessage({ content: [{ type: 'text', text: step2 }], source: { kind: 'user' } }), { surfaceOp: 'append' })
+
+  // 3) Same-size memory replacement invalidates snapshot via stat.version!
+  await writeFile(memIndex, 'MEMORY_V2\n', 'utf8')
+  const step3 = await preStep(host, agent, { provider: 'fake', model: 'fake' })
+  assert.match(step3, /MEMORY_V2/, 'P2-10: same-size MEMORY.md replacement invalidates snapshot')
+  session.append('user/message', createUserMessage({ content: [{ type: 'text', text: step3 }], source: { kind: 'user' } }), { surfaceOp: 'append' })
+
+  // 4) Round 5 P2-09: Removing PRIVATE user instructions while workspace instructions remain
+  //    MUST revoke "private user instructions" specifically (NOT "workspace instructions"!).
+  await unlink(userAgents)
+  const step4 = await preStep(host, agent, { provider: 'fake', model: 'fake' })
+  assert.match(step4, /The previously provided private user instructions no longer apply\./, 'Round 5 P2-09: private removal names private user instructions')
+  assert.doesNotMatch(step4, /previously provided workspace instructions no longer apply/i)
+  assert.match(step4, /REPO_ROOT_RULE/)
+  session.append('user/message', createUserMessage({ content: [{ type: 'text', text: step4 }], source: { kind: 'user' } }), { surfaceOp: 'append' })
+
+  // 5) Restore private instructions, then remove workspace instructions + memory together!
+  await writeFile(userAgents, 'PRIVATE_USER_RULE_2\n', 'utf8')
+  const step5 = await preStep(host, agent, { provider: 'fake', model: 'fake' })
+  session.append('user/message', createUserMessage({ content: [{ type: 'text', text: step5 }], source: { kind: 'user' } }), { surfaceOp: 'append' })
+  await unlink(rootAgents)
+  await unlink(memIndex)
+  const step6 = await preStep(host, agent, { provider: 'fake', model: 'fake' })
+  assert.match(step6, /The previously provided workspace instructions and project memory no longer apply\./)
+  assert.match(step6, /PRIVATE_USER_RULE_2/)
+  // Round 6 P2-04: With ALL in-repository AGENTS.md files removed, explicitly verify discovery
+  // stops at `.git` root and NEVER surfaces `ABOVE_GIT_ROOT_EXCLUDED`!
+  assert.doesNotMatch(step6, /ABOVE_GIT_ROOT_EXCLUDED/, 'Round 6 P2-04: above-git-root AGENTS.md stays excluded even when no in-repo AGENTS.md exists')
+  session.append('user/message', createUserMessage({ content: [{ type: 'text', text: step6 }], source: { kind: 'user' } }), { surfaceOp: 'append' })
+  assert.equal(await preStep(host, agent, { provider: 'fake', model: 'fake' }), '')
+
+  // 6) Round 6 P2-04: After caching the memory-absent state, creating `MEMORY.md` immediately
+  //    invalidates the cached snapshot on the next unchanged-model, unchanged-cwd pre-step!
+  await writeFile(memIndex, 'MEMORY_CREATED_AFTER_ABSENT\n', 'utf8')
+  const step7 = await preStep(host, agent, { provider: 'fake', model: 'fake' })
+  assert.match(step7, /MEMORY_CREATED_AFTER_ABSENT/, 'Round 6 P2-04: creating MEMORY.md after cached absence surfaces immediately')
+  session.append('user/message', createUserMessage({ content: [{ type: 'text', text: step7 }], source: { kind: 'user' } }), { surfaceOp: 'append' })
+  assert.equal(await preStep(host, agent, { provider: 'fake', model: 'fake' }), '')
+
+  // 7) Round 6 P2-04: Remove private user instructions + project memory together (while workspace absent)!
+  await unlink(userAgents)
+  await unlink(memIndex)
+  const step8 = await preStep(host, agent, { provider: 'fake', model: 'fake' })
+  assert.match(step8, /The previously provided private user instructions and project memory no longer apply\./, 'Round 6 P2-04: private + memory revocation wording')
+  session.append('user/message', createUserMessage({ content: [{ type: 'text', text: step8 }], source: { kind: 'user' } }), { surfaceOp: 'append' })
+  assert.equal(await preStep(host, agent, { provider: 'fake', model: 'fake' }), '')
+
+  // 8) Round 6 P2-04: Restore BOTH private + workspace instructions (no memory), then remove BOTH together!
+  await writeFile(userAgents, 'PRIVATE_BOTH\n', 'utf8')
+  await writeFile(rootAgents, 'WORKSPACE_BOTH\n', 'utf8')
+  const step9 = await preStep(host, agent, { provider: 'fake', model: 'fake' })
+  assert.match(step9, /PRIVATE_BOTH/)
+  assert.match(step9, /WORKSPACE_BOTH/)
+  session.append('user/message', createUserMessage({ content: [{ type: 'text', text: step9 }], source: { kind: 'user' } }), { surfaceOp: 'append' })
+  await unlink(userAgents)
+  await unlink(rootAgents)
+  const step10 = await preStep(host, agent, { provider: 'fake', model: 'fake' })
+  assert.match(step10, /The previously provided private user instructions and workspace instructions no longer apply\./, 'Round 6 P2-04: both instruction scopes revocation wording')
+  assert.doesNotMatch(step10, /ABOVE_GIT_ROOT_EXCLUDED/)
+  session.append('user/message', createUserMessage({ content: [{ type: 'text', text: step10 }], source: { kind: 'user' } }), { surfaceOp: 'append' })
+  assert.equal(await preStep(host, agent, { provider: 'fake', model: 'fake' }), '')
 })

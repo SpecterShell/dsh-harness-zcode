@@ -39,6 +39,9 @@ export interface MountableContext {
 const anchor = installedHostAnchor()
 const require = createRequire(anchor)
 
+/** Installed host version read directly from the resolved `@deepseek-ai/dsh/package.json`. */
+export const hostVersion: string = (require(anchor) as { version: string }).version
+
 /**
  * Import one public host entry.
  * @param name - package name without the `@deepseek-ai/` prefix.
@@ -46,6 +49,13 @@ const require = createRequire(anchor)
  */
 export async function native(name: string): Promise<NativeModule> {
   return import(pathToFileURL(require.resolve(`@deepseek-ai/${name}`)).href)
+}
+
+/**
+ * Import a runtime dependency resolved from the installed DSH host (for example `semver`).
+ */
+export async function nativeDependency(name: string): Promise<NativeModule> {
+  return import(pathToFileURL(require.resolve(name)).href)
 }
 
 /** Mount DSH 0.3.x SessionStore and in-memory PersistedSessionDataService. */

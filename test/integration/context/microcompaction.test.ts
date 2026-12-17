@@ -83,8 +83,9 @@ async function setup(t: TestContext, settings?: HostValue, results = 8) {
         message: JSON.parse(
           JSON.stringify(
             createToolResultMessage({
-              toolCallId: ToolCallId(`call-${String(index)}`),
+              callId: ToolCallId(`call-${String(index)}`),
               content: [{ type: 'text', text: `result ${String(index)} ${'x'.repeat(400)}` }],
+              isError: false,
             }),
           ),
         ) as never,
@@ -107,16 +108,20 @@ function serviceOf(host: HostValue): HostValue {
 }
 
 /** Drain one model request so the projection listener runs. */
-async function streamOnce(host: HostValue, session: HostValue) {
+async function streamOnce(
+  host: HostValue,
+  session: HostValue,
+  options: { purpose?: string; messages?: unknown[]; signal?: AbortSignal } = {},
+) {
   const chunks: unknown[] = []
   for await (const chunk of host.llm.stream({
     provider: 'fake',
     model: 'fake',
-    messages: session.deriveMessages(),
+    messages: options.messages ?? session.deriveMessages(),
     sessionId: session.id,
     maxTokens: 16,
-    signal: new AbortController().signal,
-    purpose: 'microcompaction-proof',
+    signal: options.signal ?? new AbortController().signal,
+    ...(options.purpose !== undefined ? { purpose: options.purpose } : {}),
   })) {
     chunks.push(chunk)
   }
