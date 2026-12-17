@@ -117,6 +117,7 @@
                 name: '@spectershell/dsh-harness-zcode/context'
                 config:
                   completePersona: false
+                  suppressHarnessContext: true
               - id: command-compact
                 name: '@deepseek-ai/dsh-command-compact'
           - *time-context
@@ -138,7 +139,19 @@
         description: The ZCode tools, plus the tools for writing DSH plugins.
         order: 8
         plugins:
-          - *zcode-context
+          - id: context
+            name: cordis:group
+            group: true
+            isolate:
+              compaction: true
+              microcompaction: true
+            config:
+              - id: zcode-context
+                name: '@spectershell/dsh-harness-zcode/context'
+                config:
+                  suppressHarnessContext: false
+              - id: command-compact
+                name: '@deepseek-ai/dsh-command-compact'
           - *time-context
           - *zcode-files
           - id: surface

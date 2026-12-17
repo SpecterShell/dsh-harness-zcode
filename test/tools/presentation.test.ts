@@ -24,7 +24,7 @@ const PARAMETERS: Record<(typeof TOOLS)[number], string[]> = {
   Bash: ['command', 'description', 'timeout'],
   Edit: ['file_path', 'new_string', 'old_string', 'replace_all'],
   Glob: ['path', 'pattern'],
-  Grep: ['-i', 'glob', 'head_limit', 'offset', 'output_mode', 'path', 'pattern'],
+  Grep: ['-A', '-B', '-C', '-i', '-n', '-o', 'context', 'glob', 'head_limit', 'multiline', 'offset', 'output_mode', 'path', 'pattern', 'type'],
   Read: ['file_path', 'limit', 'offset'],
   Write: ['content', 'file_path'],
 }
@@ -174,7 +174,7 @@ await test('Read metadata carries the 1-based window and keeps CRLF out of the c
   const file = join(scope.workspace, 'window.txt')
   await writeFile(file, 'one\r\ntwo\r\nthree\r\nfour')
 
-  const input = { file_path: file, offset: 1, limit: 2 }
+  const input = { file_path: file, offset: 2, limit: 2 }
   const read = await scope.call('Read', input)
   assert.equal(read.isError, false)
   assert.equal(read.value.content, '2\ttwo\n3\tthree')
@@ -283,7 +283,10 @@ await test('Edit metadata is the literal applied hunk, preserves CRLF bytes, and
     'alpha\r\nBETA\r\ngamma\r\n',
     'the card never changes the stored line endings',
   )
-  assert.deepEqual(edited.content, [{ type: 'text', text: `The file ${file} has been updated successfully.` }])
+  assert.deepEqual(edited.content, [{
+    type: 'text',
+    text: `The file ${file} has been updated successfully. (file state is current in your context — no need to Read it back)`,
+  }])
   assert.doesNotMatch(JSON.stringify(edited.meta), /\r/u)
   scope.assertRender('Edit', editInput, edited)
 
@@ -296,7 +299,7 @@ await test('Edit metadata is the literal applied hunk, preserves CRLF bytes, and
   assert.equal(await readFile(literal, 'utf8'), 'X.Y\naXb\n')
   assert.deepEqual(replaced.content, [{
     type: 'text',
-    text: `The file ${literal} has been updated. All occurrences were successfully replaced.`,
+    text: `The file ${literal} has been updated. All occurrences were successfully replaced. (file state is current in your context — no need to Read it back)`,
   }])
   assert.deepEqual(replaced.meta, {
     path: literal,
@@ -349,21 +352,21 @@ await test('Edit metadata is the literal applied hunk, preserves CRLF bytes, and
   assert.equal(await readFile(ambiguous, 'utf8'), 'x x\n')
 })
 
-await test('Bash metadata carries the call-time cwd and exit status across outcomes', async t => {
+await test('Bash metadata carries the post-command cwd and exit status across outcomes', async t => {
   const scope = await compose(t)
   await mkdir(join(scope.workspace, 'sub'))
 
   const isWin = process.platform === 'win32'
   const moved = await scope.call('Bash', { command: isWin ? 'Set-Location sub' : 'cd sub' })
   assert.equal(moved.value.status, 'completed')
-  assert.equal(moved.value.cwd, scope.workspace)
+  assert.equal(moved.value.cwd, join(scope.workspace, 'sub'))
   assert.deepEqual(moved.meta, {
-    cwd: scope.workspace,
+    cwd: join(scope.workspace, 'sub'),
     status: 'completed',
     exitCode: 0,
     signal: null,
     interrupted: false,
-  }, 'the terminal card is headed by the call-time directory and carries the exit status')
+  }, 'the terminal card reports the updated cwd and exit status')
 
   const pwdCmd = isWin ? '(Get-Location).ProviderPath' : 'pwd'
   const next = await scope.call('Bash', { command: pwdCmd })
@@ -395,7 +398,7 @@ await test('Bash metadata carries the call-time cwd and exit status across outco
     ['cwd', 'exitCode', 'interrupted', 'signal', 'status'],
     'stdout and stderr never enter the persisted card',
   )
-  assert.deepEqual(failed.content, [{ type: 'text', text: 'out\nerr\n[exit code: 3]' }])
+  assert.deepEqual(failed.content, [{ type: 'text', text: 'Exit code 3\nout\nerr' }])
   scope.assertRender('Bash', { command: failCmd }, failed)
 
   const cancelled = await scope.call('Bash', { command: isWin ? 'Start-Sleep -Seconds 5' : 'sleep 5', timeout: 100 })
@@ -411,7 +414,7 @@ await test('Bash metadata carries the call-time cwd and exit status across outco
   })
   assert.ok(typeof cancelled.meta.signal === 'string' || cancelled.meta.signal === null)
   assert.doesNotMatch(JSON.stringify(cancelled.meta), /__ZCODE_CWD__/u)
-  assert.match((cancelled.content[0] as any).text, /\[exit code: signal\]$/u)
+  assert.match((cancelled.content[0] as any).text, /Command timed out after 0s/u)
 })
 
 await test('Glob metadata reports the capped page and the truthful pre-page total', async t => {

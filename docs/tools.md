@@ -13,16 +13,18 @@ Reads a file from the local filesystem.
 | Parameter | Type | Required | Description |
 | --- | --- | --- | --- |
 | `file_path` | string | yes | The absolute path to the file to read. |
-| `offset` | number | no | The 0-based line offset to start reading from. |
+| `offset` | number | no | The 1-based line number to start reading from. |
 | `limit` | number | no | The number of lines to read. |
 
-Reads up to 2000 lines by default and rejects files over 256 KiB. Results use `cat -n` style line numbers starting at 1.
+Reads up to 2000 lines by default and returns `cat -n` style line numbers starting at 1. Files over 256 KiB can be read in slices when `limit` is supplied, subject to a 4 MiB scan cap and a 256 KiB rendered output cap. When host attachments and model vision are available, `Read` also reads bounded PNG, JPEG, WebP, and GIF images.
 
 ### Examples
 
 #### Offset and limit
 
-With `offset: 1` and `limit: 1`, `Read` returns only line 2, `beta`. Offsets start at zero.
+With `offset: 2` and `limit: 1`, `Read` returns only line 2, `beta`. Line numbers start at 1: an omitted offset, `0`, or `1` starts at the first line, and negative or fractional offsets are rejected.
+
+> **Migration note:** `Read` now uses 1-based line numbers. Existing callers that used a positive 0-based offset must add `1` to keep reading from the same line.
 
 File contents (`demo/hello.txt`)
 
@@ -37,7 +39,7 @@ Input
 ```json
 {
   "file_path": "/tmp/workspace/demo/hello.txt",
-  "offset": 1,
+  "offset": 2,
   "limit": 1
 }
 ```
@@ -68,8 +70,9 @@ Error: File not found: /tmp/workspace/demo/absent.txt
 
 ### Special cases
 
-- A file that ends in a trailing newline currently renders one extra numbered blank line, and an empty file renders `1	`.
+- An empty file returns `<system-reminder>Warning: the file exists but the contents are empty.</system-reminder>`, an offset past EOF returns a `<system-reminder>` warning, and a trailing newline does not add an extra numbered blank line.
 - A file that starts with a UTF-8 BOM reads without the BOM: the BOM never reaches the model.
+- Partial, truncated, or large-file slice reads never mark the file as completely observed for guarded `Edit` or `Write`.
 
 ### Permissions and sandbox
 
@@ -82,7 +85,7 @@ Error: File not found: /tmp/workspace/demo/absent.txt
 
 | | DSH native | Upstream ZCode | This preset |
 | --- | --- | --- | --- |
-| Per-file touch state for compaction restore | Not declared as a preset behavior | One record per file. Read, Write and Edit overwrite it. Bash and recall fill it only when no record exists | One record per canonical path and tool via `ZCodeFileTouches`. Only Read, Write and Edit qualify for restore |
+| Per-file touch state for compaction restore | Not declared as a preset behavior | One record per file. Read, Write and Edit overwrite it. Bash and recall fill it only when no record exists | One record per canonical path via `ZCodeFileTouches`. Read, Write and Edit overwrite it; Glob and Grep never downgrade a Read, Write or Edit record. Only Read, Write and Edit qualify for restore |
 
 ### File encoding
 
@@ -203,7 +206,7 @@ Input
 Output
 
 ```text
-The file /tmp/workspace/demo/hello.txt has been updated successfully.
+The file /tmp/workspace/demo/hello.txt has been updated successfully. (file state is current in your context — no need to Read it back)
 ```
 
 #### Replace all
@@ -231,7 +234,7 @@ Input
 Output
 
 ```text
-The file /tmp/workspace/demo/repeat.txt has been updated. All occurrences were successfully replaced.
+The file /tmp/workspace/demo/repeat.txt has been updated. All occurrences were successfully replaced. (file state is current in your context — no need to Read it back)
 ```
 
 #### Ambiguous match refused
@@ -365,8 +368,6 @@ Output
 
 ```text
 hello
-
-[exit code: 0]
 ```
 
 #### Working directory persists across calls
@@ -385,8 +386,6 @@ Output
 
 ```text
 /tmp/workspace/demo
-
-[exit code: 0]
 ```
 
 Second input
@@ -401,8 +400,6 @@ Output
 
 ```text
 /tmp/workspace/demo
-
-[exit code: 0]
 ```
 
 #### Search prelude
@@ -435,13 +432,11 @@ Output
 1:export const needle = 1
 demo/nested/other.ts
 demo/nested/find-me.ts
-
-[exit code: 0]
 ```
 
 #### Non-zero exit with stderr
 
-A command that exits with code 3 returns both output streams and reports `[exit code: 3]`.
+A command that exits with code 3 prefixes the combined output with `Exit code 3`.
 
 Input
 
@@ -454,16 +449,14 @@ Input
 Output
 
 ```text
+Exit code 3
 out
-
 err
-
-[exit code: 3]
 ```
 
 #### Timeout
 
-A 100 ms timeout stops the five-second command and reports `[exit code: signal]`. The default timeout is 120000 ms and the maximum is 600000 ms.
+A 100 ms timeout stops the five-second command and reports `Command timed out after 0s`. The default timeout is 120000 ms and the maximum is 600000 ms.
 
 Input
 
@@ -474,13 +467,13 @@ Input
 Output
 
 ```text
-[exit code: signal]
+Command timed out after 0s
 ```
 
 ### Special cases
 
-- Parts of the output are joined with a blank line: stdout, then stderr, then the exit line.
-- When output exceeds the byte budget, the shell spills the full capture and recovers the working directory for the next call. If truncation occurs without a spill, the next call loses the working directory.
+- Exit 0 renders clean stdout and stderr without an exit-code footer. Non-zero exit prefixes `Exit code N`, timeout prefixes `Command timed out after <duration>`, and cancellation renders `<error>Command was aborted before completion</error>`.
+- The tool output reports the updated post-command working directory in `cwd`. When stdout truncates and spills, a trailing partial cwd marker is stripped only when its exact UTF-8 byte offset matches the complete marker in the spill file, preventing false-positive stripping of user output.
 
 ### Working directory and shell state
 
@@ -539,7 +532,7 @@ nested/other.ts
 
 ### Search surface
 
-Upstream ZCode hides `Glob` and `Grep` when embedded search is enabled and Bash is available. The shell dialect controls whether Bash receives the `find` and `grep` functions. Changing the dialect alone does not change tool visibility. [Tool registration](https://github.com/zai-org/ZCode/blob/fec975905a2abd4c07e35c40d51fa097a2258ec9/apps/zcode-cli/packages/core/src/runtime/methods/embedded-search-branch.ts) · [Shell dialects](https://github.com/zai-org/ZCode/blob/fec975905a2abd4c07e35c40d51fa097a2258ec9/apps/zcode-cli/packages/core/src/embedded-search/shell.ts)
+Upstream ZCode hides `Glob` and `Grep` when embedded search is enabled and Bash is available. The shell dialect controls whether Bash receives the `find` and `grep` functions. Changing the dialect alone does not change tool visibility. [Tool registration](https://github.com/zai-org/ZCode/blob/82a618d43999f50b22115cfba5d602ec2c6b9e8b/apps/zcode-cli/packages/core/src/runtime/methods/embedded-search-branch.ts) · [Shell dialects](https://github.com/zai-org/ZCode/blob/82a618d43999f50b22115cfba5d602ec2c6b9e8b/apps/zcode-cli/packages/core/src/embedded-search/shell.ts)
 
 | | DSH native | Upstream ZCode | This preset |
 | --- | --- | --- | --- |
@@ -557,10 +550,18 @@ Searches file contents with regular expressions. Available when `searchMode` is 
 | `glob` | string | no | Glob pattern to filter files. |
 | `output_mode` | string | no | `content`, `files_with_matches` or `count`. Defaults to `files_with_matches`. |
 | `-i` | boolean | no | Case insensitive search. |
+| `-A` | number | no | Lines of trailing context in `content` mode. |
+| `-B` | number | no | Lines of leading context in `content` mode. |
+| `-C` | number | no | Lines of context before and after matches in `content` mode. |
+| `context` | number | no | Alias for `-C` (takes precedence over `-C`; `-A`/`-B` override their respective sides). |
+| `-n` | boolean | no | Show line numbers in `content` mode. Defaults to `true`. |
+| `-o` | boolean | no | Print only matched parts in `content` mode. |
+| `type` | string | no | Ripgrep file type filter (for example `ts`, `py`, `rust`). |
+| `multiline` | boolean | no | Enable multiline dotall matching (`-U --multiline-dotall`). |
 | `head_limit` | number | no | Defaults to 250. Use 0 for unlimited results. |
 | `offset` | number | no | Skip entries before applying `head_limit`. |
 
-Built on ripgrep-compatible regular expressions.
+Built on ripgrep (`rg`). Model-facing output is capped at 20,000 UTF-8 bytes (`\n… output truncated`), and unsupported flag or regex errors propagate `rg` stderr explicitly.
 
 ### Examples
 

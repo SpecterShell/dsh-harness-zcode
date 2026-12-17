@@ -13,16 +13,18 @@
 | 参数 | 类型 | 必填 | 说明 |
 | --- | --- | --- | --- |
 | `file_path` | string | 是 | 要读取文件的绝对路径。 |
-| `offset` | number | 否 | 起始读取的 0 基行偏移。 |
+| `offset` | number | 否 | 起始读取的 1 基行号。 |
 | `limit` | number | 否 | 读取的行数。 |
 
-默认最多读取 2000 行，拒绝超过 256 KiB 的文件。结果使用从 1 开始的 `cat -n` 风格行号。
+默认最多读取 2000 行，结果使用从 1 开始的 `cat -n` 风格行号。超过 256 KiB 的文件在提供 `limit` 时可分块切片读取，受 4 MiB 扫描上限和 256 KiB 渲染输出上限约束。当宿主附件服务与模型视觉能力可用时，`Read` 还支持有界读取 PNG、JPEG、WebP 和 GIF 图片。
 
 ### 示例
 
 #### 偏移与行数
 
-`offset` 为 1 且 `limit` 为 1 时，`Read` 只返回第 2 行 `beta`。偏移量从零开始。
+`offset` 为 2 且 `limit` 为 1 时，`Read` 只返回第 2 行 `beta`。行号从 1 开始：省略 `offset`、传入 `0` 或 `1` 均从第 1 行起读，负数或小数偏移会被拒绝。
+
+> **迁移说明：** `Read` 现已改用从 1 开始的行号。原先使用正数零基偏移量的调用方，需要将原值加 `1`，才能继续从同一行开始读取。
 
 文件内容 (`demo/hello.txt`)
 
@@ -37,7 +39,7 @@ gamma
 ```json
 {
   "file_path": "/tmp/workspace/demo/hello.txt",
-  "offset": 1,
+  "offset": 2,
   "limit": 1
 }
 ```
@@ -68,8 +70,9 @@ Error: File not found: /tmp/workspace/demo/absent.txt
 
 ### 特殊情况
 
-- 以换行结尾的文件当前会多渲染一个带行号的空行，空文件渲染为 `1	`。
+- 空文件返回 `<system-reminder>Warning: the file exists but the contents are empty.</system-reminder>`，越过文件末尾的偏移返回 `<system-reminder>` 警告，末尾换行不再额外渲染编号空行。
 - 以 UTF-8 BOM 开头的文件读取时不含 BOM：BOM 不会到达模型。
+- 部分读取、截断读取和大文件切片读取永远不会将文件标记为已完整观察，不能授权受保护的 `Edit` 或 `Write`。
 
 ### 权限与沙箱
 
@@ -82,7 +85,7 @@ Error: File not found: /tmp/workspace/demo/absent.txt
 
 | | DSH 原生 | 上游 ZCode | 本预设 |
 | --- | --- | --- | --- |
-| 用于压缩恢复的逐文件触碰状态 | 未声明为预设行为 | 每个文件一条记录。Read、Write、Edit 会覆盖记录。仅在没有记录时，Bash 和 recall 才补一条 | 经 `ZCodeFileTouches` 按规范化路径和工具记录一条。只有 Read、Write、Edit 可用于恢复 |
+| 用于压缩恢复的逐文件触碰状态 | 未声明为预设行为 | 每个文件一条记录。Read、Write、Edit 会覆盖记录。仅在没有记录时，Bash 和 recall 才补一条 | 经 `ZCodeFileTouches` 按规范化路径记录。Read、Write、Edit 会覆盖记录；Glob 和 Grep 不会降级已有 Read、Write 或 Edit 记录。只有 Read、Write、Edit 可用于恢复 |
 
 ### 文件编码
 
@@ -203,7 +206,7 @@ gamma
 输出
 
 ```text
-The file /tmp/workspace/demo/hello.txt has been updated successfully.
+The file /tmp/workspace/demo/hello.txt has been updated successfully. (file state is current in your context — no need to Read it back)
 ```
 
 #### 全部替换
@@ -231,7 +234,7 @@ same
 输出
 
 ```text
-The file /tmp/workspace/demo/repeat.txt has been updated. All occurrences were successfully replaced.
+The file /tmp/workspace/demo/repeat.txt has been updated. All occurrences were successfully replaced. (file state is current in your context — no need to Read it back)
 ```
 
 #### 歧义匹配被拒绝
@@ -365,8 +368,6 @@ Error: cannot edit "/tmp/workspace/demo/stale.txt": file changed since it was re
 
 ```text
 hello
-
-[exit code: 0]
 ```
 
 #### 工作目录跨调用保留
@@ -385,8 +386,6 @@ hello
 
 ```text
 /tmp/workspace/demo
-
-[exit code: 0]
 ```
 
 紧随其后的第二次调用：
@@ -401,8 +400,6 @@ hello
 
 ```text
 /tmp/workspace/demo
-
-[exit code: 0]
 ```
 
 #### 搜索前导
@@ -435,13 +432,11 @@ nothing here
 1:export const needle = 1
 demo/nested/other.ts
 demo/nested/find-me.ts
-
-[exit code: 0]
 ```
 
 #### 非零退出与 stderr
 
-命令以退出码 3 结束时，`Bash` 会返回标准输出和标准错误，并显示 `[exit code: 3]`。
+命令以退出码 3 结束时，`Bash` 会在合并输出前加上 `Exit code 3`。
 
 输入
 
@@ -454,16 +449,14 @@ demo/nested/find-me.ts
 输出
 
 ```text
+Exit code 3
 out
-
 err
-
-[exit code: 3]
 ```
 
 #### 超时
 
-100 毫秒的超时限制会终止运行五秒的命令，输出显示 `[exit code: signal]`。默认时限为 120000 毫秒，上限为 600000 毫秒。
+100 毫秒的超时限制会终止运行五秒的命令，输出显示 `Command timed out after 0s`。默认时限为 120000 毫秒，上限为 600000 毫秒。
 
 输入
 
@@ -474,13 +467,13 @@ err
 输出
 
 ```text
-[exit code: signal]
+Command timed out after 0s
 ```
 
 ### 特殊情况
 
-- 输出的各部分以空行连接：先是 stdout，再是 stderr，最后是退出行。
-- 输出超过字节预算时，shell 会溢出完整捕获，下一次调用仍能恢复工作目录。如果截断时没有溢出文件，下一次调用会丢失工作目录。
+- 退出码为 0 时直接返回干净的 stdout 与 stderr，不附加退出行。非零退出前置 `Exit code N`，超时前置 `Command timed out after <duration>`，中止返回 `<error>Command was aborted before completion</error>`。
+- 输出中的 `cwd` 返回命令执行后的最新工作目录。当 stdout 截断并溢出时，只有在溢出文件中验证了完整标记的精确 UTF-8 字节偏移后，才会剥离末尾残留标记，避免误删用户输出。
 
 ### 工作目录与 shell 状态
 
@@ -539,7 +532,7 @@ nested/other.ts
 
 ### 搜索面
 
-上游 ZCode 在启用内嵌搜索且 Bash 可用时隐藏 `Glob` 和 `Grep`。shell 方言决定 Bash 能否注入 `find` 和 `grep` 函数。仅切换方言不会改变工具的可见性。[工具注册](https://github.com/zai-org/ZCode/blob/fec975905a2abd4c07e35c40d51fa097a2258ec9/apps/zcode-cli/packages/core/src/runtime/methods/embedded-search-branch.ts) · [shell 方言](https://github.com/zai-org/ZCode/blob/fec975905a2abd4c07e35c40d51fa097a2258ec9/apps/zcode-cli/packages/core/src/embedded-search/shell.ts)
+上游 ZCode 在启用内嵌搜索且 Bash 可用时隐藏 `Glob` 和 `Grep`。shell 方言决定 Bash 能否注入 `find` 和 `grep` 函数。仅切换方言不会改变工具的可见性。[工具注册](https://github.com/zai-org/ZCode/blob/82a618d43999f50b22115cfba5d602ec2c6b9e8b/apps/zcode-cli/packages/core/src/runtime/methods/embedded-search-branch.ts) · [shell 方言](https://github.com/zai-org/ZCode/blob/82a618d43999f50b22115cfba5d602ec2c6b9e8b/apps/zcode-cli/packages/core/src/embedded-search/shell.ts)
 
 | | DSH 原生 | 上游 ZCode | 本预设 |
 | --- | --- | --- | --- |
@@ -557,10 +550,18 @@ nested/other.ts
 | `glob` | string | 否 | 用于过滤文件的 glob 模式。 |
 | `output_mode` | string | 否 | `content`、`files_with_matches` 或 `count`，默认为 `files_with_matches`。 |
 | `-i` | boolean | 否 | 不区分大小写的搜索。 |
+| `-A` | number | 否 | `content` 模式下匹配后的上下文行数。 |
+| `-B` | number | 否 | `content` 模式下匹配前的上下文行数。 |
+| `-C` | number | 否 | `content` 模式下匹配前后的上下文行数。 |
+| `context` | number | 否 | `-C` 的别名（优先于 `-C`；`-A`/`-B` 覆盖各自方向）。 |
+| `-n` | boolean | 否 | 在 `content` 模式下显示行号，默认为 `true`。 |
+| `-o` | boolean | 否 | 在 `content` 模式下只输出匹配片段。 |
+| `type` | string | 否 | ripgrep 文件类型过滤（例如 `ts`、`py`、`rust`）。 |
+| `multiline` | boolean | 否 | 启用跨行匹配（`-U --multiline-dotall`）。 |
 | `head_limit` | number | 否 | 默认为 250。设为 0 时不限制结果数量。 |
 | `offset` | number | 否 | 在应用 `head_limit` 之前跳过条目。 |
 
-基于兼容 ripgrep 的正则表达式。
+基于 ripgrep（`rg`）。模型可见输出上限为 20,000 个 UTF-8 字节（`\n… output truncated`），不支持的参数或正则错误会显式传回 `rg` 的 stderr。
 
 ### 示例
 

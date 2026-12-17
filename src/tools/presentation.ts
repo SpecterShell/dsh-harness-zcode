@@ -23,13 +23,28 @@ interface FileDiff extends Record<string, PresentationJson> {
   newText: string;
 }
 
-interface ReadValue {
+interface ReadTextValue {
+  type?: "text";
   filePath: string;
   content: string;
   numLines: number;
   startLine: number;
-  totalLines: number;
+  totalLines: number | null;
 }
+
+interface ReadImageValue {
+  type: "image";
+  filePath: string;
+  image: {
+    attachmentId: string;
+    mediaType: string;
+    bytes: number;
+    width: number;
+    height: number;
+  };
+}
+
+type ReadValue = ReadTextValue | ReadImageValue;
 
 interface WriteValue {
   type: "create" | "update";
@@ -182,8 +197,18 @@ export function computeHunkDiffs(path: string, before: string, after: string): F
   return boundedHunkDiffs(path, before, after) ?? [];
 }
 
-/** Project a bounded native read-card value from the existing numbered text. */
+/** Project a bounded native read-card value from the existing numbered text or image metadata. */
 export function readPresentationMeta(value: ReadValue) {
+  if (value.type === "image") {
+    return withinBudget({
+      path: value.filePath,
+      type: "image" as const,
+      mediaType: value.image.mediaType,
+      width: value.image.width,
+      height: value.image.height,
+      bytes: value.image.bytes,
+    });
+  }
   const lines = value.numLines === 0
     ? []
     : value.content.split("\n").map((rendered, index) => {
@@ -195,7 +220,7 @@ export function readPresentationMeta(value: ReadValue) {
     path: value.filePath,
     offset: value.startLine,
     lines,
-    totalLines: value.totalLines,
+    ...(value.totalLines !== null ? { totalLines: value.totalLines } : {}),
   });
 }
 

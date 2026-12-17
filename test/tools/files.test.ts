@@ -26,25 +26,26 @@ await test('Write creates, then updates, and Read returns numbered lines', async
 
   const read = await call('Read', { file_path: file })
   assert.equal(read.type, 'text')
-  assert.equal(read.content, '1\talpha\n2\tgamma\n3\t')
+  assert.equal(read.content, '1\talpha\n2\tgamma')
   assert.equal(read.startLine, 1)
-  assert.equal(read.numLines, 3)
-  assert.equal(read.totalLines, 3)
+  assert.equal(read.numLines, 2)
+  assert.equal(read.totalLines, 2)
   assert.equal(read.truncated, undefined)
 })
 
-await test('Read honors offset and limit and reports truncation', async t => {
+await test('Read honors 1-based offset and limit and reports truncation', async t => {
   const { call, workspace } = await toolHost(t)
   const file = join(workspace, 'lines.txt')
   await writeFile(file, ['one', 'two', 'three', 'four'].join('\n'))
 
-  const page = await call('Read', { file_path: file, offset: 1, limit: 2 })
+  const page = await call('Read', { file_path: file, offset: 2, limit: 2 })
   assert.equal(page.content, '2\ttwo\n3\tthree')
   assert.equal(page.startLine, 2)
   assert.equal(page.numLines, 2)
   assert.equal(page.truncated, true, 'lines remain after the page')
 
-  const tail = await call('Read', { file_path: file, offset: 2, limit: 2 })
+  const tail = await call('Read', { file_path: file, offset: 3, limit: 2 })
+  assert.equal(tail.content, '3\tthree\n4\tfour')
   assert.equal(tail.truncated, undefined, 'the last page is not truncated')
 })
 
