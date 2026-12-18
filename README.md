@@ -13,7 +13,7 @@ This bundle provides four ZCode presets for [DeepSeek Harness](https://github.co
 dsh plugin --profile web add @spectershell/dsh-harness-zcode
 ```
 
-The command installs the published package from [npm](https://www.npmjs.com/package/@spectershell/dsh-harness-zcode). After restarting DSH, the four ZCode presets are available when a session is started. The package requires DSH 0.2.2-rc.3 or a later 0.2 release and Node.js 24.9 or newer.
+The command installs the published package from [npm](https://www.npmjs.com/package/@spectershell/dsh-harness-zcode). After restarting DSH, the four ZCode presets are available when a session is started. The package requires DSH 0.3.0-rc.1 or a later 0.3 release and Node.js 24.9 or newer.
 
 ## Features
 
@@ -47,8 +47,8 @@ ZCode mode, strict mode and Creator include the DSH `skill` tool. The agent can 
 
 ### Persona
 
-- [Persona prompt](src/context/index.ts#L46): Respects the selected permissions and adjusts when the user declines a tool call.
-- [Working instructions](src/context/index.ts#L61): Cover project code style and how to report failed or skipped checks.
+- [Persona prompt](src/context/index.ts#L54): Respects the selected permissions and adjusts when the user declines a tool call.
+- [Working instructions](src/context/index.ts#L68): Cover project code style and how to report failed or skipped checks.
 
 ### Instructions
 
