@@ -8,16 +8,6 @@ interface VNode {
   props: Record<string, unknown>
 }
 
-interface FieldState {
-  text: string
-  overridden: boolean
-  invalid: boolean
-}
-
-function field(text: string, overridden = false): FieldState {
-  return { text, overridden, invalid: false }
-}
-
 function element(type: unknown, props: Record<string, unknown> | null, ...children: unknown[]): VNode {
   return {
     type,
@@ -63,85 +53,54 @@ function nodes(root: unknown): VNode[] {
 }
 
 async function loadClientSettings() {
-  const edits: Array<[string, string]> = []
-  const resets: string[] = []
   const requestedNamespaces: string[] = []
+  const mutations: unknown[] = []
   let cardFactory: ((props: unknown) => unknown) | undefined
 
-  const states: Record<string, FieldState> = {
-    searchMode: field('tools', true),
-    surfaceAllow: field('working_directory'),
-    headless: field('false'),
-    memoryEnabled: field('true', true),
-    memoryExtractionEnabled: field('true'),
-    compactionEnabled: field('true'),
-    microcompactionEnabled: field('false'),
-    compactionThreshold: field('0.8'),
-    microcompactionThreshold: field('0.5'),
-    memoryMaxBytes: field('32768'),
-    workspaceMemoryRoot: field('.zcode/memory'),
+  const base = {
+    searchMode: 'bash',
+    surfaceAllow: '',
+    headless: false,
+    memoryEnabled: false,
+    memoryExtractionEnabled: true,
+    compactionEnabled: true,
+    microcompactionEnabled: false,
+    compactionThreshold: 0.8,
+    microcompactionThreshold: 0.5,
+    memoryMaxBytes: 32768,
+    workspaceMemoryRoot: '.zcode/memory',
+  }
+  const user: Record<string, unknown> = {
+    searchMode: 'tools',
+    memoryEnabled: true,
+  }
+  const snapshot = {
+    status: 'ready' as const,
+    value: { ...base, ...user, surfaceAllow: 'working_directory' },
+    base,
+    user,
+    writable: true,
+    revision: 3,
   }
 
-  class SettingsFormModel {
-    bind(project: () => unknown) {
-      return {
-        getSnapshot: project,
-        subscribe: () => () => {},
-      }
-    }
-
-    shell() {
-      return {
-        available: true,
-        writable: true,
-        dirty: false,
-        invalid: false,
-        saving: false,
-        failed: false,
-      }
-    }
-
-    field(name: string): FieldState {
-      const state = states[name]
-      assert.ok(state, `missing fixture field ${name}`)
-      return state
-    }
-
-    actions() {
-      return {
-        edit: (name: string, text: string) => { edits.push([name, text]) },
-        resetField: (name: string) => { resets.push(name) },
-        save: () => {},
-        discard: () => {},
-      }
-    }
-
-    dispose(): void {}
-  }
-
-  const marker = (name: string) => (props: Record<string, unknown>): VNode => element(name, props)
-  const primitives = {
-    SegmentedControl: marker('segmented-control'),
-    SettingsForm: marker('settings-form'),
-    SettingsFormModel,
-    SettingsValueField: marker('settings-value-field'),
-    Switch: marker('switch'),
-    settingsNumberField: (name: string) => ({
-      field: name,
-      format: (value: unknown) => String(value ?? ''),
-      parse: (text: string) => ({ kind: 'set', value: Number(text) }),
-    }),
-  }
   const react = {
     createElement: element,
+    useState: (initial: unknown) => [typeof initial === 'function' ? (initial as () => unknown)() : initial, () => {}],
+    useEffect: () => {},
+    useMemo: (factory: () => unknown) => factory(),
+    useCallback: (fn: unknown) => fn,
+    useRef: (initial: unknown) => ({ current: initial }),
     useSyncExternalStore: (
       _subscribe: (listener: () => void) => () => void,
       getSnapshot: () => unknown,
     ) => getSnapshot(),
   }
+
+  const bundleSource = await readFile(new URL('../lib/client.js', import.meta.url), 'utf8')
+  assert.doesNotMatch(bundleSource, /dsh-client-ui-primitives/, 'lib/client.js must not reference internal DSH UI primitives')
+
   const require = (name: string): unknown => {
     if (name === 'react') return react
-    if (name === '@deepseek-ai/dsh-client-ui-primitives') return primitives
     throw new Error(`unexpected client dependency: ${name}`)
   }
   const loaded = await loadClientModule(require)
@@ -153,7 +112,14 @@ async function loadClientSettings() {
     configForms: {
       get: (namespace: string) => {
         requestedNamespaces.push(namespace)
-        return {}
+        return {
+          getSnapshot: () => snapshot,
+          subscribe: () => () => {},
+          mutate: async (ops: unknown, revision?: number) => {
+            mutations.push({ ops, revision })
+            return true
+          },
+        }
       },
       whileServed: (namespaces: readonly string[], register: (served: ReadonlySet<string>) => unknown) => {
         assert.deepEqual(namespaces, [
@@ -178,15 +144,16 @@ async function loadClientSettings() {
 
   assert.deepEqual(requestedNamespaces, ['include:@spectershell/dsh-harness-zcode'])
   assert.ok(cardFactory)
-  return { tree: expand(cardFactory({})), edits, resets }
+  return { render: () => nodes(expand(cardFactory!({}))), mutations }
 }
 
-test('client settings use platform switches, compact search choices, and override resets', async () => {
-  const { tree, edits, resets } = await loadClientSettings()
-  const all = nodes(tree)
-  const switches = all.filter(node => node.type === 'switch')
+test('client settings use self-owned switches, compact search choices, and override resets', async () => {
+  const { render, mutations } = await loadClientSettings()
+  const all = render()
+
+  const switches = all.filter(node => node.type === 'button' && node.props.role === 'switch')
   assert.deepEqual(
-    switches.map(node => node.props.label),
+    switches.map(node => node.props['aria-label']),
     [
       'settings.headless',
       'settings.memoryEnabled',
@@ -195,24 +162,17 @@ test('client settings use platform switches, compact search choices, and overrid
       'settings.microcompactionEnabled',
     ],
   )
-  assert.deepEqual(switches.map(node => node.props.checked), [false, true, true, true, false])
+  assert.deepEqual(switches.map(node => node.props['aria-checked']), [false, true, true, true, false])
 
-  ;(switches[0]!.props.onChange as (next: boolean) => void)(true)
-  ;(switches[1]!.props.onChange as (next: boolean) => void)(false)
-  assert.deepEqual(edits, [
-    ['headless', 'true'],
-    ['memoryEnabled', 'false'],
-  ])
+  ;(switches[0]!.props.onClick as () => void)()
+  ;(switches[1]!.props.onClick as () => void)()
 
-  const segmented = all.find(node => node.type === 'segmented-control')
-  assert.ok(segmented)
-  assert.equal(segmented.props.value, 'tools')
-  assert.deepEqual(segmented.props.options, [
-    { value: 'bash', label: 'settings.searchBash' },
-    { value: 'tools', label: 'settings.searchTools' },
-  ])
-  ;(segmented.props.onChange as (next: string) => void)('bash')
-  assert.deepEqual(edits.at(-1), ['searchMode', 'bash'])
+  const tablist = all.find(node => node.props.role === 'tablist')
+  assert.ok(tablist)
+  const tabs = all.filter(node => node.type === 'button' && node.props.role === 'tab')
+  assert.deepEqual(tabs.map(tab => tab.props.children), ['settings.searchBash', 'settings.searchTools'])
+  assert.deepEqual(tabs.map(tab => tab.props['aria-selected']), [false, true])
+  ;(tabs[0]!.props.onClick as () => void)()
 
   const resetButtons = all.filter(node =>
     node.type === 'button'
@@ -226,7 +186,24 @@ test('client settings use platform switches, compact search choices, and overrid
     ],
   )
   for (const button of resetButtons) (button.props.onClick as () => void)()
-  assert.deepEqual(resets, ['searchMode', 'memoryEnabled'])
+
+  const afterEdits = render()
+  const saveButton = afterEdits.find(node =>
+    node.type === 'button'
+    && node.props.className === 'dsh-harness-zcode-ui-save')
+  assert.ok(saveButton)
+  assert.equal(saveButton.props.disabled, false, 'staged edits enable Save')
+  ;(saveButton.props.onClick as () => void)()
+  await Promise.resolve()
+  assert.equal(mutations.length, 1, 'Save submits staged set/unset ops to configForms')
+  assert.deepEqual(mutations[0], {
+    ops: [
+      { op: 'set', path: ['headless'], value: true },
+      { op: 'unset', path: ['memoryEnabled'] },
+      { op: 'unset', path: ['searchMode'] },
+    ],
+    revision: 3,
+  })
 
   const memoryHead = all.find(node =>
     node.type === 'div'
@@ -236,7 +213,7 @@ test('client settings use platform switches, compact search choices, and overrid
   const memoryChildren = (memoryHead.props.children as unknown[]).filter(Boolean) as VNode[]
   assert.equal(memoryChildren[0]!.props.children, 'settings.memoryEnabled')
   assert.equal(memoryChildren.at(-2)!.type, 'button', 'the reset is immediately left of the switch')
-  assert.equal(memoryChildren.at(-1)!.type, 'switch')
+  assert.equal(memoryChildren.at(-1)!.props.role, 'switch')
 
   assert.ok(all.some(node =>
     node.type === 'p'

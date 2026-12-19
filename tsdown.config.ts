@@ -5,7 +5,7 @@ export default defineConfig({
   outDir: 'lib',
   format: 'cjs',
   inputOptions: { platform: 'browser' },
-  deps: { neverBundle: ['react', 'react/jsx-runtime', '@deepseek-ai/dsh-client-ui-primitives'] },
+  deps: { alwaysBundle: ['diff'], onlyBundle: ['diff'], neverBundle: ['react'] },
   target: 'chrome120',
   dts: false,
   sourcemap: false,
