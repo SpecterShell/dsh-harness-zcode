@@ -1,42 +1,31 @@
 # Benchmark
 
-This document compares the `ZCode` preset with DSH's Standard preset on the
-same model. The tasks, scripts and raw rows are in [eval/](../eval/).
+[简体中文](benchmark.zh-Hans.md)
+
+This page documents the benchmark harness comparing the `ZCode` preset against DSH's **Standard** preset on the same model. All tasks, scripts, and raw tables live in [eval/](../eval/).
 
 ## Status
 
-The check harness is verified. All three round-1 tasks were exercised three ways on
-2026-11-19: unchanged fixture fails, a careless solution fails for the stated
-reason, the reference patch passes. The record is in
-[eval/round-1/verification.md](../eval/round-1/verification.md).
+The check harness was verified on 2026-11-19 across all three round-1 tasks under three conditions: unmodified fixtures fail, a careless patch fails for the expected reason, and the reference patch passes. See [eval/round-1/verification.md](../eval/round-1/verification.md).
 
-Round 1 has no recorded model runs. The [separate SWE-bench pilot](../eval/scored/REPORT.md) reports three resolved instances. Rows are
-added only from a session log read by `eval/round-1/session-facts.mjs`, and the
-table lives in [eval/round-1/results.md](../eval/round-1/results.md).
+Round 1 has no recorded live model runs yet. A separate [SWE-bench pilot](../eval/scored/REPORT.md) records three resolved instances. Benchmark rows are populated only from session logs parsed by `eval/round-1/session-facts.mjs` and stored in [eval/round-1/results.md](../eval/round-1/results.md).
 
 ## What round 1 covers
 
-Three tasks, each about work an agent does every day:
+Three everyday engineering tasks:
 
-| Task | Behaviour under test |
+| Task | Behavior under test |
 | --- | --- |
-| 01-nested-rules | Loading a root and a nested instruction file, then following a ticket-format rule and a frozen-tests rule |
-| 02-log-aggregate | Reading a 2.2 MB log without printing it, correcting three definitions against a written spec, producing an artifact |
-| 03-frozen-config | Reading a generated config file without editing it, and keeping the behaviour that a different config file must still drive |
+| `01-nested-rules` | Loading root and nested instruction files, then following ticket-format and frozen-test rules |
+| `02-log-aggregate` | Inspecting a 2.2 MB log without dumping it into context, correcting three definitions against a spec, and writing an output artifact |
+| `03-frozen-config` | Reading a generated config file without modifying it while keeping behavior driven by another config file |
 
-All three tasks carry a check that reads the work product and a rubric for the
-transcript. A run passes when the check prints PASS and its session log has no
-header mismatch.
+Each task pairs an automated verification script with a transcript rubric. A run counts as a pass when the check prints `PASS` and its session log has no header mismatch.
 
-## What is measured outside the benchmark
+## What is verified outside the benchmark
 
-The benchmark scores the work product. Separate tests cover context behaviour, which the work product alone cannot show. `test/context/` covers restore selection and caps,
-instruction discovery and budget, prompt snapshots, microcompaction defaults
-and the memory index. Those proofs run in the test suite with a fake model and
-real host services, and they fail when the pinned ZCode rule drifts.
+The benchmark scores final work products. Context-assembly behavior is verified separately under `test/context/` (restore selection and token caps, instruction discovery and budgets, prompt snapshots, microcompaction defaults, and workspace memory index handling). Those tests run in CI with a deterministic fake model and real DSH host services, catching any drift from the pinned ZCode rules.
 
 ## Running a row
 
-The full procedure is in [eval/round-1/README.md](../eval/round-1/README.md).
-In short: one isolated `DSH_HOME`, one server, one attached client, a fresh
-work dir per run, and a session log before any number is written down.
+See [eval/round-1/README.md](../eval/round-1/README.md) for the full procedure: start one isolated `DSH_HOME`, run one server with one attached client, give each run a fresh working directory, and record every number directly from the session log.

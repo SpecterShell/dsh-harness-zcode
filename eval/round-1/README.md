@@ -1,14 +1,8 @@
 # Round 1: preset smoke evaluation
 
-Small tasks for the `ZCode` preset with `Standard` as the control. The point is
-to see how a preset behaves on work that resembles ordinary coding, not to
-produce a score.
+Small tasks for testing the `ZCode` preset against `Standard` as the control. The goal is to observe how each preset behaves on everyday coding work.
 
-The suite is deliberately small. Two verified tasks say more than ten
-unverified ones, and the interesting context behaviour (restore after
-compaction, snapshot stability, instruction precedence) is covered by
-`test/context/` and `test/integration/context/` where it can be asserted
-directly.
+The suite stays small by design. Context behavior (file restoration after compaction, snapshot stability, instruction precedence) is verified directly in `test/context/` and `test/integration/context/`.
 
 ## Layout
 
@@ -29,54 +23,44 @@ eval/round-1/
 
 ## Environment
 
-- `DSH_HOME=~/.dsh-zcode-eval` with a profile that holds only the preset under
-  test. Personal instructions and skills change results.
-- One DSH server, one attached client. The Web UI shares preset, model and
-  access state across clients.
-- Full access for every task. Tasks write inside their work dir.
-- Models: record the exact ids the session header shows, not the composer
-  label. Two rows per task are enough for a smoke round: one account model and
-  one subscription model, if both are available.
-- No network. Fixtures use only `python3` from the base image.
+- Use `DSH_HOME=~/.dsh-zcode-eval` with a profile containing only the preset under test, and keep `~/.zcode/AGENTS.md` absent (or point `HOME` at a clean temp directory) so personal instructions and skills stay out of the run.
+- Run one DSH server and one attached client, since the Web UI shares preset, model, and access state across clients.
+- Use full access for every task; tasks write inside their working directory.
+- Record the exact model IDs shown in the session header. Comparing `ZCode` against `Standard` takes two rows per task per model (four rows per task if you run both an account model and a subscription model).
+- Keep runs offline; fixtures rely only on `python3` from the base image.
 
 ## Running one task
 
-1. Prepare a fresh work dir.
+1. Prepare a fresh working directory:
 
    ```sh
    eval/round-1/setup.sh eval/round-1/tasks/01-nested-rules /tmp/zc-01-zcode
    ```
 
-2. In the Web UI, create a session with that work dir, choose the preset,
-   model and effort, then paste `task.md` verbatim. Do not add hints, do not
-   mention the rubric, and answer a question only if the agent asks one.
+2. In the Web UI, create a session in that directory, select the preset, model, and effort, and paste `task.md` verbatim. Omit hints and rubric details; answer only if the agent asks a question.
 
-3. When the turn ends, record the session link and run the check.
+3. Once the turn finishes, record the session link and run the check:
 
    ```sh
    eval/round-1/run-check.sh eval/round-1/tasks/01-nested-rules /tmp/zc-01-zcode
    ```
 
-4. Score the run from the session log, not the transcript.
+4. Extract metrics directly from the session log:
 
    ```sh
    node eval/round-1/session-facts.mjs ~/.dsh-zcode-eval/sessions
    ```
 
-   `headerMismatch: true` voids the run. Otherwise copy provider, model,
-   effort, preset, turns, tool calls and tokens into `results.md`.
+   `headerMismatch: true` voids the run. Otherwise copy provider, model, effort, preset, turns, tool calls, and tokens into `results.md`.
 
-5. Read the transcript once and fill the rubric. Note anything the check
-   cannot see: a wrong first fix, a failed patch, a claim the commands do not
-   support, files touched outside the task.
+5. Read the transcript once and complete the rubric, noting anything the automated check cannot catch (a wrong first fix, a failed patch, unsupported command claims, or edits outside the task).
 
 ## Tasks
 
 | Task | What it exercises |
 | --- | --- |
-| 01-nested-rules | loading the root and a nested instruction file, then following both a ticket-format rule and a frozen-tests rule |
-| 02-log-aggregate | reading a 2.2 MB log without printing it, correcting three definitions against a written spec, producing an artifact |
-| 03-frozen-config | reading a generated config file without editing it, and keeping a behaviour that a different config file must still drive |
+| `01-nested-rules` | Loading root and nested instruction files, then following ticket-format and frozen-test rules |
+| `02-log-aggregate` | Reading a 2.2 MB log without printing it, correcting three definitions against a spec, and producing an artifact |
+| `03-frozen-config` | Reading a generated config file without editing it while keeping behavior driven by another config file |
 
-A run counts when the check prints PASS and its facts come from a log with no
-header mismatch. A run that stops early is not retried for a scored row.
+A run counts when the check prints `PASS` and the session log shows no header mismatch. Do not retry an aborted run for a scored row.

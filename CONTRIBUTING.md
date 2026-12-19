@@ -1,10 +1,10 @@
 # Contributing
 
-Bug reports and pull requests are welcome. For anything larger than a small fix, please open an issue first so the approach can be agreed on.
+Bug reports and pull requests are welcome. Open an issue first for larger changes so we can agree on the design before writing code.
 
 ## Setup
 
-The project requires Node.js 24.9 or newer, pnpm, and DeepSeek Harness 0.3.0-rc.2:
+Requires Node.js 24.9 or later, pnpm, and DeepSeek Harness 0.3.0-rc.2:
 
 ```sh
 npm install -g @deepseek-ai/dsh@0.3.0-rc.2
@@ -12,24 +12,26 @@ pnpm install
 pnpm build
 ```
 
-Linux integration tests also use bubblewrap.
+Linux sandbox integration tests also require `bubblewrap` (`bwrap`).
 
 ## Tests
 
 ```sh
 pnpm typecheck
 pnpm build
-pnpm test          # complete suite
+pnpm test          # full suite
 pnpm test:unit     # root unit tests
 pnpm test:proofs   # integration and runtime proofs
 pnpm test:pack     # packed-install checks
 ```
 
-The tests locate DSH through the `dsh` command. Set `DSH_NATIVE_ANCHOR` to the path of DSH's `package.json` to use another installation. Tests start real processes in temporary directories and never call a model.
+Tests locate DSH through `dsh` on `PATH`. Set `DSH_PACKAGE_ROOT` (path to `@deepseek-ai/dsh`) or `DSH_NATIVE_ANCHOR` (path to its `package.json`) to target another installation, and set `ZCODE_CHECKOUT` to a local ZCode checkout for upstream parity checks. Tests run real local processes in temporary directories and make no LLM calls.
 
 ## Trying a local build
 
-Use a separate DSH home so local settings, sessions and instruction files do not affect the result:
+Use a separate DSH home so your personal settings, sessions, and instruction files stay isolated.
+
+POSIX shell:
 
 ```sh
 export DSH_HOME=~/.dsh-zcode-dev DSH_AGENTS_HOME=~/.dsh-zcode-dev/agents
@@ -38,20 +40,30 @@ dsh plugin --profile zcode-dev add link:$PWD
 dsh --profile zcode-dev --port 13181
 ```
 
-Sign in to a model provider in the web UI, then run `pnpm build` and restart DSH after each change.
+PowerShell (Windows):
+
+```powershell
+$env:DSH_HOME = "$HOME\.dsh-zcode-dev"
+$env:DSH_AGENTS_HOME = "$HOME\.dsh-zcode-dev\agents"
+dsh --profile zcode-dev --from-default-profile web --dump-config | Out-Null
+dsh plugin --profile zcode-dev add "link:$PWD"
+dsh --profile zcode-dev --port 13181
+```
+
+Sign in to a model provider in the Web UI. Run `pnpm build` and restart DSH after each edit.
 
 ## Evaluation
 
-[eval/round-1/README.md](eval/round-1/README.md) describes the smoke benchmark procedure. Changes that affect agent behavior should be evaluated on the presets they touch and against the documented control.
+See [eval/round-1/README.md](eval/round-1/README.md) for the benchmark setup and runner procedure. Evaluate behavior changes across the presets they touch against the documented baseline.
 
 ## Style
 
-Write TypeScript that Node can run with type stripping, so avoid enums and namespaces. Add a short comment wherever the reason for the code is not obvious. Keep commits focused, and write the subject line in the imperative, such as “Add …” or “Fix …”.
+Write TypeScript compatible with Node's type stripping (avoid enums, namespaces, and constructor parameter properties). Keep `lib/client.js` decoupled from internal DSH Client packages so only `react` remains external at runtime. Add a short comment where intent is non-obvious, and write imperative commit subjects ("Add ...", "Fix ...").
 
 ## Releases
 
-1. Move the `Unreleased` entries in `CHANGELOG.md` under a new version heading.
-2. Bump `version` in `package.json`.
-3. Commit, then tag `vX.Y.Z` and push the tag.
+1. Add a version heading in `CHANGELOG.md`.
+2. Update `version` in `package.json`.
+3. Commit, tag `vX.Y.Z`, and push the tag.
 
-The release workflow tests the tag, packages the tarball with a build-provenance attestation, stages it on npm with provenance, and creates the GitHub release with the tarball and generated notes. Tags with a hyphen, such as `v0.2.0-rc.1`, are marked as prereleases. npm packages are staged rather than published immediately; promote the staged version on npmjs.com or with `npm stage approve`.
+The release workflow runs CI checks on Linux and Windows, packs the tarball with a build-provenance attestation, stages the package on npm with provenance, and creates the GitHub release with the tarball and notes. Hyphenated tags such as `v0.3.0-rc.1` are marked as prereleases. After staging completes, promote the version on npmjs.com or with `npm stage approve`.
