@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.3.0 (2026-12-19)
+
+- Added support for DeepSeek Harness `0.3.0` (`engines.dsh: >=0.3.0-rc.1 <0.4.0-0`) with real DSH `0.3.0-rc.2` host proofs and packed consumer verification on Linux and Windows CI.
+- Decoupled the browser bundle (`lib/client.js`) from `@deepseek-ai/dsh-client-ui-primitives` with self-owned, prefix-scoped settings controls and tool views (`DisclosureRow`, `TerminalBlock`, `DiffBlock`, `ReadBlock`, `SearchBlock`, `Switch`, `SegmentedControl`, inline outline icons) using DSH theme tokens (`--dsw-alias-*`), so `lib/client.js` requires only `react`.
+- Aligned `Bash` (including PowerShell quoting for Unicode single quotes and exit-code parity on Windows), `Read`, `Write`, `Edit`, `Glob`, `Grep`, context assembly, compaction, and workspace memory with upstream ZCode and DSH 0.3.0 host contracts (`ctx.tools.names().restrictable`, `ctx.fs.readByteRange()`, `ctx.fs.stat().version`, `ctx.sandboxPolicy`).
+- Fixed `extraction.ts` / `context` so workspace memory preserves the host sandbox boundary, fixed snapshot clearing and null-model guards, and split `src/tools/index.ts` into focused modules (`shared.ts`, `read.ts`, `write-edit.ts`, `bash.ts`, `search.ts`).
+
 ## 0.2.0 (2026-11-19)
 
 - `Bash` shows terminal output and an exit badge for failed commands. `Read` shows numbered lines. `Write` and `Edit` show the changes applied to disk. `Glob` and `Grep` show matching paths and search results.

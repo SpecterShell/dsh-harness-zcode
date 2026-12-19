@@ -14,13 +14,13 @@ import {
   SettingsValueField,
   Switch,
   settingsNumberField,
-} from '@deepseek-ai/dsh-client-ui-primitives'
+} from './ui-primitives.ts'
 import type {
   SettingsFieldSpec,
   SettingsFieldState,
   SettingsFormScope,
   SettingsFormShell,
-} from '@deepseek-ai/dsh-client-ui-primitives'
+} from './ui-primitives.ts'
 
 /** Small common surface of the browser Slots service used by this bundle. */
 export interface ClientSlotsLike {

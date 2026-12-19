@@ -1,7 +1,7 @@
 /**
- * Prove the built client bundle registers the six uppercase ZCode tool views
- * and renders the native cards from result metadata, with explicit fallbacks
- * for older logs that carry no metadata.
+ * Prove the built client bundle registers the six uppercase ZCode tool views,
+ * requires only `react` (no internal DSH UI packages), and renders self-owned
+ * cards from result metadata with explicit fallbacks for older logs.
  */
 import assert from 'node:assert/strict'
 import test from 'node:test'
@@ -27,6 +27,22 @@ function element(type: unknown, props: Record<string, unknown> | null, ...childr
   }
 }
 
+function expand(node: unknown): unknown {
+  if (Array.isArray(node)) return node.map(expand)
+  if (typeof node !== 'object' || node === null || !('type' in node) || !('props' in node)) return node
+  const current = node as VNode
+  if (typeof current.type === 'function') {
+    return expand((current.type as (props: Record<string, unknown>) => unknown)(current.props))
+  }
+  return {
+    ...current,
+    props: {
+      ...current.props,
+      ...('children' in current.props ? { children: expand(current.props.children) } : {}),
+    },
+  }
+}
+
 function nodes(root: unknown): VNode[] {
   const found: VNode[] = []
   const visit = (node: unknown): void => {
@@ -38,43 +54,29 @@ function nodes(root: unknown): VNode[] {
     const current = node as VNode
     found.push(current)
     visit(current.props.children)
-    // Disclosure rows carry their summary in a prop rather than children.
-    visit(current.props.collapsedContent)
   }
   visit(root)
   return found
 }
 
-/** Marker primitives keep their identity so a rendered card can be recognized. */
-function marker(name: string) {
-  return (props: Record<string, unknown>) => element(name, props)
+function textContent(node: unknown): string {
+  if (typeof node === 'string' || typeof node === 'number') return String(node)
+  if (Array.isArray(node)) return node.map(textContent).join('')
+  if (typeof node === 'object' && node !== null && 'props' in node) {
+    return textContent((node as VNode).props.children)
+  }
+  return ''
 }
 
-/** Load the built bundle with the two external modules it may require. */
+/** Load the built bundle allowing ONLY `react` as an external module. */
 async function load() {
-  const primitives = {
-    DiffBlock: marker('diff-block'),
-    DisclosureRow: marker('disclosure-row'),
-    IconApiOutlineRegular: marker('icon-api'),
-    IconBrowseOutlineRegular: marker('icon-browse'),
-    IconEditOutlineRegular: marker('icon-edit'),
-    IconInspectOutlineRegular: marker('icon-inspect'),
-    IconSearchOutlineRegular: marker('icon-search'),
-    ReadBlock: marker('read-block'),
-    SearchBlock: marker('search-block'),
-    TerminalBlock: marker('terminal-block'),
-    diffTotals: (diffs: Array<{ oldText: string | null; newText: string }>) => ({
-      added: diffs.length,
-      removed: diffs.length,
-    }),
-    settingsNumberField: (name: string) => ({
-      field: name,
-      format: (value: unknown) => String(value ?? ''),
-      parse: (text: string) => ({ kind: 'set', value: Number(text) }),
-    }),
-  }
   const react = {
     createElement: element,
+    useState: (initial: unknown) => [typeof initial === 'function' ? (initial as () => unknown)() : initial, () => {}],
+    useEffect: () => {},
+    useMemo: (factory: () => unknown) => factory(),
+    useCallback: (fn: unknown) => fn,
+    useRef: (initial: unknown) => ({ current: initial }),
     useSyncExternalStore: (
       _subscribe: (listener: () => void) => () => void,
       getSnapshot: () => unknown,
@@ -82,10 +84,9 @@ async function load() {
   }
   const loaded = await loadClientModule(name => {
     if (name === 'react') return react
-    if (name === '@deepseek-ai/dsh-client-ui-primitives') return primitives
     throw new Error(`unexpected client dependency: ${name}`)
   })
-  return { loaded, primitives }
+  return { loaded }
 }
 
 /** Run the real entry with just enough client services to observe registration. */
@@ -96,7 +97,6 @@ function mount(loaded: ClientModule) {
     inject(key: string, callback: () => unknown) {
       injections.push(key)
       const result = callback()
-      // The toolview mount yields one disposer per registered key.
       if (result !== null && typeof result === 'object' && Symbol.iterator in result) {
         for (const _dispose of result as Iterable<() => void>) { /* drain the registration generator */ }
       }
@@ -128,7 +128,7 @@ function mount(loaded: ClientModule) {
 /** Render one completed call as the slot row would. */
 function render(loaded: ClientModule, toolName: string, args: unknown, block: Record<string, unknown>): VNode[] {
   const view = loaded.ZCodeToolview as (props: Record<string, unknown>) => unknown
-  return nodes(view({
+  return nodes(expand(view({
     phase: 'result',
     toolName,
     block: {
@@ -139,7 +139,7 @@ function render(loaded: ClientModule, toolName: string, args: unknown, block: Re
     openFile: () => {},
     t: (key: string, values?: Record<string, unknown>) =>
       values === undefined ? key : `${key}:${JSON.stringify(values)}`,
-  }))
+  })))
 }
 
 /** The row state the client exposes on its outer element. */
@@ -160,8 +160,8 @@ await test('the built bundle registers exactly the six uppercase toolview keys',
   }
 })
 
-await test('Read, Glob and Grep display their native cards and fall back to raw text', async () => {
-  const { loaded, primitives } = await load()
+await test('Read, Glob and Grep display self-owned cards and fall back to raw text', async () => {
+  const { loaded } = await load()
 
   const readMeta = {
     path: '/repo/notes.txt',
@@ -175,20 +175,19 @@ await test('Read, Glob and Grep display their native cards and fall back to raw 
     meta: readMeta,
   })
   assert.equal(stateOf(read), 'ok')
-  const readCard = read.find(node => node.type === primitives.ReadBlock)
+  const readCard = read.find(node => node.props['data-read'] === '')
   assert.ok(readCard, 'a valid read meta renders ReadBlock')
-  assert.deepEqual(readCard.props.lines, readMeta.lines)
-  assert.equal(readCard.props.label, readMeta.path)
-  assert.equal(readCard.props.totalLines, readMeta.totalLines)
+  assert.ok(textContent(readCard).includes('/repo/notes.txt'))
+  assert.ok(textContent(readCard).includes('gamma'))
+  assert.ok(textContent(readCard).includes('delta'))
   assert.equal(read.some(node => node.type === 'pre'), false)
 
-  // Older or malformed metadata declines to the raw model-facing text.
   const readFallback = render(loaded, 'Read', { file_path: '/repo/notes.txt' }, {
     content: [{ type: 'text', text: '1\talpha' }],
     isError: false,
     meta: {},
   })
-  assert.equal(readFallback.some(node => node.type === primitives.ReadBlock), false)
+  assert.equal(readFallback.some(node => node.props['data-read'] === ''), false)
   assert.equal(readFallback.find(node => node.type === 'pre')?.props.children, '1\talpha')
 
   const glob = render(loaded, 'Glob', { pattern: '*.ts' }, {
@@ -196,12 +195,10 @@ await test('Read, Glob and Grep display their native cards and fall back to raw 
     isError: false,
     meta: { shape: 'paths', paths: ['a.ts', 'b.ts'], truncated: false, total: 2 },
   })
-  const globCard = glob.find(node => node.type === primitives.SearchBlock)
+  const globCard = glob.find(node => node.props['data-search'] === 'paths')
   assert.ok(globCard, 'a paths meta renders SearchBlock')
-  assert.equal(globCard.props.kind, 'paths')
-  assert.deepEqual(globCard.props.paths, ['a.ts', 'b.ts'])
-  assert.equal(globCard.props.truncated, false)
-  assert.equal(globCard.props.total, 2)
+  assert.ok(textContent(globCard).includes('a.ts'))
+  assert.ok(textContent(globCard).includes('b.ts'))
 
   const grepMeta = {
     shape: 'matches',
@@ -214,35 +211,30 @@ await test('Read, Glob and Grep display their native cards and fall back to raw 
     isError: false,
     meta: grepMeta,
   })
-  const grepCard = grep.find(node => node.type === primitives.SearchBlock)
+  const grepCard = grep.find(node => node.props['data-search'] === 'matches')
   assert.ok(grepCard, 'a matches meta renders SearchBlock')
-  assert.equal(grepCard.props.kind, 'matches')
-  assert.deepEqual(grepCard.props.files, grepMeta.files)
-  assert.equal(grepCard.props.truncated, true)
-  assert.equal(grepCard.props.total, 3)
+  assert.ok(textContent(grepCard).includes('a.ts'))
+  assert.ok(textContent(grepCard).includes('2: needle'))
   assert.equal(grep.some(node => node.type === 'pre'), false, 'valid search metadata does not repeat raw text')
 
-  // Malformed search metadata still falls back to the raw page exactly once.
   const globFallback = render(loaded, 'Glob', { pattern: '*.ts' }, {
     content: [{ type: 'text', text: 'a.ts\nb.ts' }],
     isError: false,
     meta: {},
   })
-  assert.equal(globFallback.some(node => node.type === primitives.SearchBlock), false)
+  assert.equal(globFallback.some(node => node.props['data-search'] !== undefined), false)
   assert.equal(globFallback.find(node => node.type === 'pre')?.props.children, 'a.ts\nb.ts')
 })
 
 await test('Bash states and legacy failures use one verbatim fallback without metadata', async () => {
-  const { loaded, primitives } = await load()
+  const { loaded } = await load()
 
-  // A historical log has no metadata and may not flag a non-zero command as an
-  // error. Its final exit marker may drive state and badge only.
   const legacy = render(loaded, 'Bash', { command: 'boom' }, {
     content: [{ type: 'text', text: 'out\nerr\n[exit code: 3]' }],
     isError: false,
   })
   assert.equal(stateOf(legacy), 'error')
-  assert.equal(legacy.some(node => node.type === primitives.TerminalBlock), false)
+  assert.equal(legacy.some(node => node.props['data-terminal'] === ''), false)
   assert.deepEqual(
     legacy.filter(node => node.type === 'pre').map(node => node.props.children),
     ['out\nerr\n[exit code: 3]'],
@@ -265,17 +257,16 @@ await test('Bash states and legacy failures use one verbatim fallback without me
     },
   })
   assert.equal(stateOf(cancelled), 'stopped')
-  const cancelledTerminal = cancelled.find(node => node.type === primitives.TerminalBlock)
+  const cancelledTerminal = cancelled.find(node => node.props['data-terminal'] === '')
   assert.ok(cancelledTerminal)
-  assert.equal(cancelledTerminal.props.cwd, '/repo')
-  assert.equal(cancelledTerminal.props.exitCode, null)
-  assert.equal(cancelledTerminal.props.signal, 'SIGTERM')
-  assert.equal(cancelledTerminal.props.output, undefined, 'the leaked cwd marker and exit trailer are stripped')
+  assert.ok(textContent(cancelledTerminal).includes('repo'))
+  assert.ok(textContent(cancelledTerminal).includes('terminal.signal:{"signal":"SIGTERM"}'))
+  assert.ok(textContent(cancelledTerminal).includes('terminal.noOutput'), 'the leaked cwd marker and exit trailer are stripped')
   assert.equal(cancelled.some(node => node.type === 'pre'), false)
 })
 
-await test('mutation cards reuse the public diff totals helper', async () => {
-  const { loaded, primitives } = await load()
+await test('mutation cards render self-owned DiffBlock and real diff totals', async () => {
+  const { loaded } = await load()
   const write = render(loaded, 'Write', { file_path: '/repo/a.ts', content: 'b\n' }, {
     content: [{ type: 'text', text: 'The file /repo/a.ts has been updated successfully.' }],
     isError: false,
@@ -286,7 +277,9 @@ await test('mutation cards reuse the public diff totals helper', async () => {
     },
   })
   assert.equal(stateOf(write), 'ok')
-  assert.ok(write.find(node => node.type === primitives.DiffBlock), 'a valid diff meta renders DiffBlock')
+  const diffCard = write.find(node => node.props['data-diff'] === '')
+  assert.ok(diffCard, 'a valid diff meta renders DiffBlock')
+  assert.ok(textContent(diffCard).includes('/repo/a.ts'))
   assert.equal(write.find(node => node.props.className === 'dsh-zcode-tool-added')?.props.children, '+1')
   assert.equal(write.find(node => node.props.className === 'dsh-zcode-tool-removed')?.props.children, '-1')
 })

@@ -20,7 +20,7 @@ import {
   SearchBlock,
   TerminalBlock,
   diffTotals,
-} from '@deepseek-ai/dsh-client-ui-primitives'
+} from './ui-primitives.ts'
 import type { ClientSlotsLike } from './client-settings.js'
 
 type ToolName = 'Bash' | 'Read' | 'Write' | 'Edit' | 'Glob' | 'Grep'
