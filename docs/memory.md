@@ -2,44 +2,44 @@
 
 [简体中文](memory.zh-Hans.md)
 
-The preset keeps durable project memory across sessions. It is on by default. This page covers how memory is stored, loaded and persisted, the defaults, and the limits.
+The preset maintains durable workspace memory across sessions and enables it by default. This page describes storage layout, loading, extraction, defaults, and limits.
 
 ## Storage
 
-Memory lives under a workspace-relative root, `.zcode/memory` by default, configurable through `workspaceMemoryRoot`. Two files matter:
+Memory lives under a workspace-relative root (`.zcode/memory` by default, configurable via `workspaceMemoryRoot`). Two files are managed there:
 
-- `MEMORY.md` is the index. It is what gets injected into context.
-- `FACTS.md` holds the durable facts the extraction writes, one Markdown bullet per fact. The index carries a pointer to it.
+- `MEMORY.md` holds the index injected into context.
+- `FACTS.md` holds durable facts written by extraction, one Markdown bullet per fact, linked from `MEMORY.md`.
 
-Extraction and injection resolve the same memory root from the sandbox policy's workspace root for the session, not from the current working directory. The root must be a non-blank, workspace-relative path, and the resolver enforces that the memory files stay inside the workspace root, including through symlink escapes. A session that changes its working directory keeps one memory root.
+Both extraction and injection anchor the memory root to the session sandbox policy's `workspaceRoot`. The configured path must be non-blank and relative to the workspace root, and symlink resolution blocks escapes outside that root. Changing the shell working directory mid-session keeps the same memory root.
 
 ## Loading
 
-On each request the preset checks discovered instruction and memory files via lightweight `stat` `(path, size, version)` fingerprints so edits on disk invalidate cached snapshots immediately. When `MEMORY.md` exists, the preset reads a bounded prefix via `ctx.fs.readByteRange`, strips any UTF-8 BOM, closed YAML frontmatter (`---`), and top-level HTML comments (leaving comments inside fenced code blocks intact), and caps the injected output at 200 lines, 25,000 characters, and `memoryMaxBytes` UTF-8 bytes (32768 by default) inclusive of the warning footer. If the index file does not exist, nothing is injected.
+Before each request, the preset checks discovered instruction and memory files using lightweight `stat` `(path, size, version)` fingerprints so on-disk edits invalidate cached snapshots immediately. When `MEMORY.md` exists, it reads a bounded prefix via `ctx.fs.readByteRange`, strips any UTF-8 BOM, closed YAML frontmatter (`---`), and top-level HTML comments (leaving fenced code blocks intact), and caps injected text at 200 lines, 25,000 characters, and `memoryMaxBytes` UTF-8 bytes (default `32768`, inclusive of the warning footer). When `MEMORY.md` is absent, nothing is injected.
 
 ## Persistence
 
-Extraction runs after an eligible interactive turn ends. It reads unprocessed turns directly from the append-only session event log (`session.eventAt(seq)`) so intermediate compaction does not hide an earlier turn whose extraction failed, initializes restored sessions right after the host `session/end-seed` marker, sends a bounded 16 KiB excerpt of existing facts for deduplication while merging new facts into the complete on-disk `FACTS.md`, and makes sure `MEMORY.md` points at the facts file. All writes and parent directory creation go exclusively through host `ctx.fs.writeText` under the session's sandbox policy. The transactional cursor advances per committed extraction batch, when a completed interval has no eligible turns or only safely excluded disabled/failed turns, or when a destination change establishes a new lower boundary so historical prose from a prior workspace or memory directory is never redirected into a different destination.
+Extraction runs after eligible interactive turns complete. It reads unprocessed turns directly from the append-only session event log (`session.eventAt(seq)`) so earlier compaction never hides a turn whose extraction previously failed, initializes restored sessions right after the host `session/end-seed` marker, sends at most a 16 KiB excerpt of existing facts for deduplication while merging new facts into the complete on-disk `FACTS.md`, and keeps `MEMORY.md` pointing to `FACTS.md`. All writes and directory creation go through host `ctx.fs.writeText` under the session sandbox policy. The cursor advances per committed batch, across completed intervals with no eligible turns, and when a workspace or memory root change sets a new lower bound so history from an earlier workspace is never written into a different directory.
 
-Extraction is skipped per turn when `headless` is on, when the turn has fewer than 3 words of eligible user prose, when the turn already succeeded in writing or editing inside the memory root, or when the turn failed. It does not run on every turn.
+A turn skips extraction when `headless` is enabled, when the turn has fewer than 3 words of eligible user prose, when the turn already wrote or edited inside the memory root directly, or when the turn failed.
 
 ## Defaults
 
 | Setting | Default | Effect |
 | --- | --- | --- |
-| `memoryEnabled` | On | Enables memory context. |
-| `memoryExtractionEnabled` | On | Extracts durable memory from interactive sessions. |
-| `memoryMaxBytes` | 32768 | Maximum UTF-8 byte budget for the injected index. |
-| `workspaceMemoryRoot` | `.zcode/memory` | Workspace-relative root for memory files. |
+| `memoryEnabled` | On | Injects workspace memory into context. |
+| `memoryExtractionEnabled` | On | Extracts durable facts from eligible interactive turns. |
+| `memoryMaxBytes` | `32768` | Maximum UTF-8 byte budget for the injected index. |
+| `workspaceMemoryRoot` | `.zcode/memory` | Workspace-relative directory for memory files. |
 
-`memoryExtractionEnabled` controls extraction independently of `memoryEnabled`. Sessions can still read existing memory with extraction turned off.
+`memoryExtractionEnabled` is independent of `memoryEnabled`: turning extraction off still lets sessions read existing memory.
 
 ## Limitations
 
-Upstream ZCode caps `MEMORY.md` at 200 lines and 25,000 characters, requires at least three words of eligible user prose, and skips turns that already wrote memory directly. This preset applies the same line, character, and turn rules alongside the `memoryMaxBytes` UTF-8 cap and host sandbox write pipeline. [Upstream index limits](https://github.com/zai-org/ZCode/blob/82a618d43999f50b22115cfba5d602ec2c6b9e8b/apps/zcode-cli/packages/core/src/memory/index-content.ts) · [Extraction rules](https://github.com/zai-org/ZCode/blob/82a618d43999f50b22115cfba5d602ec2c6b9e8b/apps/zcode-cli/packages/core/src/memory/extraction.ts)
+Upstream ZCode caps `MEMORY.md` at 200 lines and 25,000 characters, requires at least three words of eligible user prose, and skips turns that wrote memory directly. This preset enforces those same rules alongside `memoryMaxBytes` and DSH's sandboxed write path. [Upstream index limits](https://github.com/zai-org/ZCode/blob/82a618d43999f50b22115cfba5d602ec2c6b9e8b/apps/zcode-cli/packages/core/src/memory/index-content.ts) · [Extraction rules](https://github.com/zai-org/ZCode/blob/82a618d43999f50b22115cfba5d602ec2c6b9e8b/apps/zcode-cli/packages/core/src/memory/extraction.ts)
 
-- Memory is per workspace. Facts recorded in one workspace are not visible in another.
-- The injected index is bounded. When it exceeds `memoryMaxBytes`, the excess is not injected.
-- Extraction is not run on every turn. Turns without eligible user prose, failed turns, and turns that wrote memory directly are skipped.
-- Local storage does not mean local inference. Extraction and the injected notes reach the configured model. Confidential project material requires an explicit approved model route.
-- Sessions started in a subdirectory used to derive the memory root from the working directory, which could leave nested `.zcode/memory` directories under the workspace. The preset no longer creates these and does not discover, copy, move, merge or delete any that already exist. Migrating or consolidating them is a manual, operator-reviewed action.
+- Memory is scoped per workspace; facts stored in one workspace stay isolated from others.
+- Content beyond `memoryMaxBytes`, 200 lines, or 25,000 characters is truncated with a warning footer.
+- Extraction runs only on eligible interactive turns; turns without enough user prose, failed turns, and turns that edited memory directly are skipped.
+- Memory files stay on local disk, and both extraction prompts and injected notes are sent to the configured model route. Use an approved model route for confidential repositories.
+- Memory always resolves from the workspace root. Any pre-existing nested `.zcode/memory` directories inside subdirectories are left untouched; consolidate or remove them manually if needed.

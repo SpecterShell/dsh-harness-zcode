@@ -2,23 +2,23 @@
 
 ## Supported versions
 
-Only the latest release receives security fixes.
+Security fixes target the latest release.
 
 ## Reporting a vulnerability
 
-Please do not open a public issue. Report vulnerabilities through [GitHub's private vulnerability reporting](https://github.com/SpecterShell/dsh-harness-zcode/security/advisories/new). A reply should be expected within a week.
+Do not open a public issue. Report vulnerabilities privately through [GitHub private vulnerability reporting](https://github.com/SpecterShell/dsh-harness-zcode/security/advisories/new). Expect a response within a week.
 
-Useful information includes the package version, DSH version, selected preset, provider and model, and the steps or session log that demonstrate the problem.
+Include the package version, DSH version, selected preset, provider and model, and the steps or sanitized session log needed to reproduce the issue.
 
 ## Scope
 
-This package reads, writes and executes commands on the user's machine on behalf of the agent. Those operations pass through DSH's sandbox and approval policy. A tool that escapes that policy is a security bug in this package, as is a session that one agent can read or drive from another.
+This package reads files, writes files, and runs shell commands on the user's machine under DSH's sandbox and approval policy. Any tool behavior that bypasses sandbox enforcement or approval, or leaks state across agents, is a security bug in this package.
 
-Problems in DSH itself, its sandbox, upstream ZCode or a model provider belong to those projects.
+Issues in DeepSeek Harness itself, its sandbox implementation, upstream ZCode, or a model provider belong to those respective projects.
 
 ## Verifying a release
 
-Each release is published with npm provenance, and the tarball attached to the GitHub release carries a build provenance attestation:
+Every release publishes with npm provenance, and the GitHub release tarball carries a build-provenance attestation:
 
 ```sh
 npm audit signatures

@@ -1,29 +1,31 @@
 # 基准测试
 
-本文比较 `ZCode` 预设与 DSH 自带 Standard 预设。任务和脚本在 [eval/](../eval/)，原始记录也在那里。
+[English](benchmark.md)
+
+本页说明在相同模型下对比 `ZCode` 预设与 DSH **Standard** 预设的评测框架。所有任务、脚本和原始记录均在 [eval/](../eval/) 目录中。
 
 ## 现状
 
-检查脚本已经验证。2026-11-19 用三种方式各跑了一遍 round-1 的三个任务：未修改的 fixture 失败，粗心解法按预期原因失败，参考补丁通过。记录见 [eval/round-1/verification.md](../eval/round-1/verification.md)（英文）。
+检查脚本已于 2026-11-19 对 round-1 的三个任务分别验证了三种情况：原始 fixture 失败、粗心实现按预期原因失败、参考补丁通过，记录见 [eval/round-1/verification.md](../eval/round-1/verification.md)。
 
-round-1 尚无模型运行记录。另一组 [SWE-bench 测试](../eval/scored/REPORT.md)（英文）记录了三个已解决的实例。成绩行只从 `eval/round-1/session-facts.mjs` 读取的会话日志写入，表格放在 [eval/round-1/results.md](../eval/round-1/results.md)（英文）。
+round-1 暂未收录实际模型评测记录；另一组独立的 [SWE-bench 试点](../eval/scored/REPORT.md) 记录了三个已解决的实例。结果表 [eval/round-1/results.md](../eval/round-1/results.md) 仅接受由 `eval/round-1/session-facts.mjs` 从会话日志解析出的记录。
 
-## round-1 覆盖的范围
+## round-1 覆盖范围
 
-三个任务，都是日常会遇到的编码工作：
+三个日常工程任务：
 
-| 任务 | 考察的行为 |
+| 任务 | 考察行为 |
 | --- | --- |
-| 01-nested-rules | 读取根目录与嵌套的指令文件，遵守工单格式规则与被冻结的测试文件规则 |
-| 02-log-aggregate | 不把 2.2 MB 日志打进会话的前提下完成阅读，按文字规格修正三个定义，产出结果文件 |
-| 03-frozen-config | 读取生成出来的配置文件而不改动它，并让行为仍然由另一份配置文件驱动 |
+| `01-nested-rules` | 加载根目录与嵌套指令文件，遵守工单格式及冻结测试文件的约束 |
+| `02-log-aggregate` | 在不把 2.2 MB 日志全文输出到上下文的前提下完成分析，按规格修正三个定义并产出结果文件 |
+| `03-frozen-config` | 只读检查生成的配置文件而不修改它，同时确保行为仍由另一份配置文件驱动 |
 
-三个任务都带自动检查与转录评分表。检查通过且会话日志没有 header 冲突，这次运行才算有效。
+每个任务配有自动检查脚本和转录评分表。检查输出 `PASS` 且会话日志无 header 冲突时，运行记为通过。
 
-## 基准之外测什么
+## 基准之外的测试
 
-基准测试按工作产物评分。上下文行为无法从工作产物中观察，由单独的测试验证。`test/context/` 覆盖恢复选择与上限、指令发现与字节预算、提示快照、微压缩默认值与记忆索引。这些测试用假模型和真实宿主服务在 CI 里运行，固定的 ZCode 规则一旦漂移就会失败。
+基准测试检验最终产物；上下文行为则由 `test/context/` 下的自动化测试直接验证，涵盖文件恢复筛选与上限、指令发现与预算、提示词快照、微压缩默认值和工作区记忆索引。这些测试使用确定性假模型与真实 DSH 宿主服务在 CI 中运行，可及时发现与固定 ZCode 规则的偏差。
 
-## 跑一行成绩
+## 运行步骤
 
-完整步骤见 [eval/round-1/README.md](../eval/round-1/README.md)（英文）。要点：使用独立的 `DSH_HOME`，只开一个服务端和一个已连接的客户端，每次运行都用新的工作目录。写数字之前先拿到会话日志。
+完整步骤见 [eval/round-1/README.md](../eval/round-1/README.md)。核心要求：使用独立 `DSH_HOME`，保持单个服务端与单个客户端连接，每次运行使用全新工作目录，所有数据均从会话日志中提取。
