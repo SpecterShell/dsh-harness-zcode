@@ -12,13 +12,12 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import test from 'node:test'
 import type { TestContext } from 'node:test'
-import { native, mount, temporary } from '../../fixtures/native-host.ts'
+import { native, mount, mountSessions, createSession, temporary } from '../../fixtures/native-host.ts'
 import type { HostValue } from '../../fixtures/native-host.ts'
 import { createFakeModel } from '../../fixtures/fake-model.ts'
 import * as context from '../../../src/context/index.ts'
 
 const { Context } = await native('cordis')
-const { SessionStore } = await native('dsh-session')
 const {
   LlmRuntime,
   createAssistantMessage,
@@ -37,8 +36,8 @@ const setSandboxMode = sandbox.setSandboxMode
 async function setup(t: TestContext, settings?: HostValue) {
   const host = new Context() as HostValue
   t.after(() => host.fiber.dispose())
+  await mountSessions(host)
   await mount(host, SessionProjectionRegistry)
-  await mount(host, SessionStore)
   await mount(host, LlmRuntime)
   await mount(host, TokenMeter)
   await mount(host, SystemPrompt)
@@ -55,7 +54,7 @@ async function setup(t: TestContext, settings?: HostValue) {
   await mkdir(join(workspace, '.zcode/memory'), { recursive: true })
   // The session cwd is the workspace root the sandbox policy reports, so the
   // memory files land in the temp workspace and not in the process cwd.
-  const session = host.sessions.create(undefined, { meta: { cwd: workspace } })
+  const session = await createSession(host, undefined, { meta: { cwd: workspace } })
   session.append('request/header', {
     header: { config: { provider: 'fake', model: 'fake' }, cwd: workspace },
     reason: 'initial',
@@ -153,4 +152,131 @@ test('a failed facts write leaves no pointer behind', async (t) => {
 
   // The turn must not fail, and no pointer may exist without facts.
   await assert.rejects(readFile(join(workspace, '.zcode/memory/MEMORY.md'), 'utf8'))
+})
+
+test('extraction preserves host sandbox policy workspaceRoot and skips writes in read-only mode', async (t) => {
+  const { host, session, workspace } = await setup(t)
+  const outside = await temporary(t)
+  // Simulate a read-only policy: extraction must return no-op without creating directories or writing.
+  setSandboxMode(session, 'read-only')
+  await runTurn(host, agentFor(session))
+  await assert.rejects(readFile(join(workspace, '.zcode/memory/FACTS.md'), 'utf8'))
+
+  // When host policy pins a workspaceRoot that differs from session.header.cwd,
+  // extraction must target and pass the host policy's workspaceRoot untouched.
+  const pinnedHost = new Context() as HostValue
+  t.after(() => pinnedHost.fiber.dispose())
+  await mountSessions(pinnedHost)
+  await mount(pinnedHost, SessionProjectionRegistry)
+  await mount(pinnedHost, LlmRuntime)
+  await mount(pinnedHost, TokenMeter)
+  await mount(pinnedHost, SystemPrompt)
+  await mount(pinnedHost, LocalFileSystem)
+  await mount(pinnedHost, WorkingDirectoryService)
+  const pinnedPolicy = { mode: 'workspace-write' as const, workspaceRoot: workspace }
+  pinnedHost.provide('sandboxPolicy', { resolve: () => pinnedPolicy })
+  const seenPolicies: unknown[] = []
+  const origWriteText = pinnedHost.fs.writeText.bind(pinnedHost.fs)
+  pinnedHost.fs.writeText = async (...args: unknown[]) => {
+    seenPolicies.push(args[4])
+    return origWriteText(...args)
+  }
+  const { model } = createFakeModel({ reply: '- Policy root wins.' })
+  pinnedHost.llm.registerAdapter(['fake'], model)
+  await mount(pinnedHost, context, {})
+
+  const otherSession = await createSession(pinnedHost, undefined, { meta: { cwd: outside } })
+  otherSession.append('request/header', {
+    header: { config: { provider: 'fake', model: 'fake' }, cwd: outside },
+    reason: 'initial',
+  })
+  otherSession.append('turn/start', { turn: 1 })
+  otherSession.append(
+    'user/message',
+    createUserMessage({ content: [{ type: 'text', text: 'remember policy root' }], source: { kind: 'user' } }),
+    { surfaceOp: 'append' },
+  )
+  otherSession.append('turn/end', { turn: 1 })
+
+  await runTurn(pinnedHost, agentFor(otherSession))
+  assert.ok(seenPolicies.length > 0)
+  assert.ok(seenPolicies.every(policy => policy === pinnedPolicy), 'extraction must pass the host policy verbatim')
+  assert.match(await readFile(join(workspace, '.zcode/memory/FACTS.md'), 'utf8'), /Policy root wins/)
+  await assert.rejects(readFile(join(outside, '.zcode/memory/FACTS.md'), 'utf8'))
+})
+
+test('concurrent extractions retry on version conflict without losing facts, and a missing index repairs on a later turn', async (t) => {
+  const workspace = await temporary(t)
+  const host = new Context() as HostValue
+  t.after(() => host.fiber.dispose())
+  await mountSessions(host)
+  await mount(host, SessionProjectionRegistry)
+  await mount(host, LlmRuntime)
+  await mount(host, TokenMeter)
+  await mount(host, SystemPrompt)
+  await mount(host, LocalFileSystem)
+  await mount(host, WorkingDirectoryService)
+  await mount(host, SandboxPolicyService)
+
+  const { model } = createFakeModel({
+    script: [
+      { text: '- Fact from session A.' },
+      { text: '- Fact from session B.' },
+      { text: 'Nothing to save.' },
+    ],
+  })
+  host.llm.registerAdapter(['fake'], model)
+  await mount(host, context, {})
+
+  const makeSession = async (text: string) => {
+    const s = await createSession(host, undefined, { meta: { cwd: workspace } })
+    s.append('request/header', { header: { config: { provider: 'fake', model: 'fake' }, cwd: workspace }, reason: 'initial' })
+    s.append('working-directory/change', { cwd: workspace })
+    setSandboxMode(s, 'workspace-write')
+    s.append('turn/start', { turn: 1 })
+    s.append('user/message', createUserMessage({ content: [{ type: 'text', text }], source: { kind: 'user' } }), { surfaceOp: 'append' })
+    s.append('turn/end', { turn: 1 })
+    return s
+  }
+  const sessionA = await makeSession('remember project fact A')
+  const sessionB = await makeSession('remember project fact B')
+
+  // Run both extractions concurrently: optimistic write intent + retry must keep both facts.
+  await Promise.all([runTurn(host, agentFor(sessionA)), runTurn(host, agentFor(sessionB))])
+  const factsText = await readFile(join(workspace, '.zcode/memory/FACTS.md'), 'utf8')
+  assert.match(factsText, /Fact from session A/, 'session A fact must not be overwritten')
+  assert.match(factsText, /Fact from session B/, 'session B fact must not be overwritten')
+
+  // Simulate a prior MEMORY.md write failure by clearing MEMORY.md while FACTS.md remains.
+  await writeFile(join(workspace, '.zcode/memory/MEMORY.md'), '', 'utf8')
+  const sessionC = await makeSession('confirm no new facts here')
+  await runTurn(host, agentFor(sessionC))
+  const repairedIndex = await readFile(join(workspace, '.zcode/memory/MEMORY.md'), 'utf8')
+  assert.match(repairedIndex, /FACTS\.md/, 'missing index entry must be repaired even when no new facts are extracted')
+
+  // Even if a host fs/write-intent hook supplies a newer version than the read basis,
+  // extraction detects the mismatch, re-reads, and preserves concurrent facts.
+  let injectedNewerOnce = false
+  host.on('fs/write-intent', async (fileTarget: unknown, _actor: unknown, next: () => unknown) => {
+    if (!injectedNewerOnce && String(host.fs.processPath(fileTarget)).endsWith('FACTS.md')) {
+      injectedNewerOnce = true
+      await writeFile(join(workspace, '.zcode/memory/FACTS.md'), `${factsText}- Concurrent external fact.\n`, 'utf8')
+      const latest = await host.fs.stat(fileTarget)
+      return { kind: 'replaceIfVersion', version: latest.version }
+    }
+    return next()
+  })
+  const { model: modelD } = createFakeModel({ reply: '- Fact from session D.' })
+  host.llm.registerAdapter(['fake-d'], modelD)
+  const sessionD = await createSession(host, undefined, { meta: { cwd: workspace } })
+  sessionD.append('request/header', { header: { config: { provider: 'fake-d', model: 'fake' }, cwd: workspace }, reason: 'initial' })
+  sessionD.append('working-directory/change', { cwd: workspace })
+  setSandboxMode(sessionD, 'workspace-write')
+  sessionD.append('turn/start', { turn: 1 })
+  sessionD.append('user/message', createUserMessage({ content: [{ type: 'text', text: 'remember project fact D' }], source: { kind: 'user' } }), { surfaceOp: 'append' })
+  sessionD.append('turn/end', { turn: 1 })
+  await runTurn(host, { ...agentFor(sessionD), options: { provider: 'fake-d', model: 'fake' } })
+  const finalFacts = await readFile(join(workspace, '.zcode/memory/FACTS.md'), 'utf8')
+  assert.match(finalFacts, /Concurrent external fact/, 'newer host write-intent must not overwrite concurrent fact')
+  assert.match(finalFacts, /Fact from session D/, 'session D fact must be merged with concurrent fact')
 })

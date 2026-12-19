@@ -13,7 +13,7 @@
 dsh plugin --profile web add @spectershell/dsh-harness-zcode
 ```
 
-该命令从 [npm](https://www.npmjs.com/package/@spectershell/dsh-harness-zcode) 安装已发布的包。重启 DSH 后，新建会话时可选择四种 ZCode 预设。本包要求 DSH 0.2.2-rc.3 或更高的 0.2 版本，以及 Node.js 24.9 或更高版本。
+该命令从 [npm](https://www.npmjs.com/package/@spectershell/dsh-harness-zcode) 安装已发布的包。重启 DSH 后，新建会话时可选择四种 ZCode 预设。本包要求 DSH 0.3.0-rc.1 或更高的 0.3 版本，以及 Node.js 24.9 或更高版本。
 
 ## 功能
 
@@ -47,8 +47,8 @@ ZCode mode、严格模式和 Creator 均提供 DSH 的 `skill` 工具。agent �
 
 ### 角色设定
 
-- [角色提示词](src/context/index.ts#L46)：遵守当前权限，在用户拒绝工具调用后调整做法。
-- [行为提示词](src/context/index.ts#L61)：遵循项目代码风格，并说明哪些检查失败或被跳过。
+- [角色提示词](src/context/index.ts#L54)：遵守当前权限，在用户拒绝工具调用后调整做法。
+- [行为提示词](src/context/index.ts#L68)：遵循项目代码风格，并说明哪些检查失败或被跳过。
 
 ### 指令文件
 

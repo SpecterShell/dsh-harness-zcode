@@ -9,7 +9,7 @@
 import type { TestContext } from 'node:test'
 import { join } from 'node:path'
 import { mkdir } from 'node:fs/promises'
-import { native, mount, temporary } from './native-host.ts'
+import { native, mount, mountSessions, createSession, localShellExecutor, sandboxShellExecutor, temporary } from './native-host.ts'
 import type { HostValue } from './native-host.ts'
 
 export interface ToolHostOptions {
@@ -41,15 +41,16 @@ async function provide(ctx: HostValue, name: string, value: unknown): Promise<vo
  * @param options - search mode and sandbox mode.
  */
 export async function toolHost(t: TestContext, options: ToolHostOptions = {}) {
+  const { Context } = await native('cordis')
+  const host = new Context()
+  t.after(() => host.fiber.dispose())
   const root = await temporary(t)
   const workspace = join(root, 'workspace')
   await mkdir(workspace, { recursive: true })
 
-  const { Context } = await native('cordis')
   const { SystemPrompt } = await native('dsh-system-prompt')
   const { ToolsService } = await native('dsh-tools')
-  const executor = await native('dsh-tool-executor-native')
-  const { SessionStore } = await native('dsh-session')
+  const executor = await native('dsh-tool-registry-native')
   const { SessionProjectionRegistry } = await native('dsh-session-projection')
   const { LocalFileSystem } = await native('dsh-fs-local')
   const { default: SandboxedFileSystem } = await native('dsh-fs-sandbox')
@@ -59,13 +60,11 @@ export async function toolHost(t: TestContext, options: ToolHostOptions = {}) {
   const { createScope } = await native('dsh-scope')
   const toolsRow = await import('../../src/tools/index.ts')
 
-  const host = new Context()
-  t.after(() => host.fiber.dispose())
+  await mountSessions(host)
+  await mount(host, SessionProjectionRegistry)
   await mount(host, SystemPrompt)
   await mount(host, ToolsService)
   await mount(host, executor.default ?? executor)
-  await mount(host, SessionStore)
-  await mount(host, SessionProjectionRegistry)
   await mount(host, options.fsMode === 'sandbox' ? SandboxedFileSystem : LocalFileSystem, { cwd: workspace })
   await mount(host, WorkingDirectoryService, { defaultDirectory: workspace })
   await mount(host, LocalSubprocessRuntime)
@@ -79,13 +78,13 @@ export async function toolHost(t: TestContext, options: ToolHostOptions = {}) {
     workspaceRoot: workspace,
   })
   if (options.sandboxMode === undefined) {
-    const { LocalBashExecutor } = await native('dsh-bash-local')
-    await mount(host, LocalBashExecutor, { cwd: workspace, graceMs: 100 })
+    const LocalShellExecutor = await localShellExecutor()
+    await mount(host, LocalShellExecutor, { cwd: workspace, graceMs: 100 })
   } else {
-    const { SandboxBashExecutor } = await native('dsh-bash-sandbox')
+    const SandboxShellExecutor = await sandboxShellExecutor()
     const { LocalSandboxProvider } = await native('dsh-sandbox-local')
     if (options.sandboxProvider !== false) await mount(host, LocalSandboxProvider)
-    await mount(host, SandboxBashExecutor, { cwd: workspace, graceMs: 100 })
+    await mount(host, SandboxShellExecutor, { cwd: workspace, graceMs: 100 })
   }
 
   let searchMode = options.searchMode ?? 'bash'
@@ -94,7 +93,7 @@ export async function toolHost(t: TestContext, options: ToolHostOptions = {}) {
     surfaceAllow: () => [],
   })
 
-  const session = host.sessions.create('zcode-tools', { meta: { cwd: workspace } })
+  const session = await createSession(host, 'zcode-tools', { meta: { cwd: workspace } })
   const agent: HostValue = { id: session.id, session, options: {}, ctx: undefined }
   await mount(host, {
     name: 'fixture-agent',
@@ -116,13 +115,7 @@ export async function toolHost(t: TestContext, options: ToolHostOptions = {}) {
 
   /** Resolve one step's admission and return the tool names the model could call. */
   const stepNames = async () => {
-    const signal = new AbortController().signal
-    const toolSet = await host.tools.resolve({ agent, modelSelection: {}, signal })
-    try {
-      return host.tools.schemas(agent, toolSet).map((tool: HostValue) => tool.name).sort()
-    } finally {
-      toolSet.dispose()
-    }
+    return host.tools.getAll(agent).map((tool: HostValue) => tool.name).sort()
   }
 
   return {
@@ -134,6 +127,9 @@ export async function toolHost(t: TestContext, options: ToolHostOptions = {}) {
     call,
     stepNames,
     touches: () => toolsRow.zcodeFileTouches.touches(agent),
-    setSearchMode: (mode: 'bash' | 'tools') => { searchMode = mode },
+    setSearchMode: (mode: 'bash' | 'tools') => {
+      searchMode = mode
+      host.emit('settings/document-updated')
+    },
   }
 }

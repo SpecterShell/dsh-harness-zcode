@@ -15,8 +15,8 @@ const SEARCH = ['Glob', 'Grep']
 await test('Bash search mode hides Glob and Grep while the core four stay callable', async t => {
   const { host, agent, stepNames } = await toolHost(t, { searchMode: 'bash' })
   assert.deepEqual(await stepNames(), CORE, 'search rides Bash, so no fallback tool reaches the step')
-  assert.ok(host.tools.get('Glob', agent), 'the fallback stays registered, only excluded from the step')
-  assert.equal(host.tools.executable('Glob', agent), undefined, 'a call outside a step cannot reach a conditional tool')
+  assert.equal(host.tools.get('Glob', agent), undefined, 'the fallback is unregistered in bash search mode')
+  assert.equal(host.tools.get('Grep', agent), undefined, 'Grep is unregistered in bash search mode')
 })
 
 await test('tools search mode admits Glob and Grep', async t => {

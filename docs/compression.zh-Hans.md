@@ -20,7 +20,7 @@
 
 图中按顺序读取六个文件 A 到 F，A 最旧，F 最新。摘要之后，恢复最新的五个文件 F、E、D、C、B。最旧的文件 A 不恢复，因为恢复至多保留五个。
 
-完全压缩默认开启。阈值是 `compactionThreshold` 设置，默认为 0.9。如果摘要模型调用在其 token 上限处结束，压缩失败，并使表面和事件流保持原样。
+完全压缩默认开启。引擎优先通过 `ctx.llm.resolveModelInfo` 解析当前模型的上下文窗口（回退到会话 `request/context`），使用上游 ZCode 的结构化 `<analysis>`/`<summary>` 提示词与摘要格式化规则生成摘要，并对完整的压缩后上下文（摘要与恢复文件）执行不缩小保护。阈值是 `compactionThreshold` 设置，默认为 0.9。如果摘要模型调用失败、在 token 上限处结束或缺少有效的 `<summary>` 块，压缩会干净地失败，并使表面和事件流保持原样。在同一路由和窗口下连续自动失败三次后，按会话维护的熔断器会暂停自动重试，直到经过 5 分钟冷却、token 增长达到 16,384、模型路由或窗口变更，或手动执行 `/compact` 成功（失败、取消或空操作的手动压缩不会重置熔断器）。
 
 ## 微压缩
 
@@ -28,13 +28,13 @@
 
 微压缩在单个请求投影内清除旧工具结果的文本。它默认关闭，必须通过 `microcompactionEnabled` 启用。
 
-微压缩仅在 host 调用 `compactIfNeeded` 且估计的 token 数达到或高于上下文窗口的 `microcompactionThreshold` 比例时运行，该比例默认为 0.7。已安装的代码中没有自动触发，也没有上限：它可以在达到或高于阈值的任何规模运行。运行时，它保留普通消息和最近五个可压缩的工具结果，并把更早的可压缩工具结果的文本替换为固定占位符。对于含多个文本块的工具消息，只替换第一个文本块。仅当节省至少 256 个估计 token 时才应用更改。
+微压缩在调用 `compactIfNeeded` 且估计 token 数达到或高于上下文窗口的 `microcompactionThreshold` 比例（默认 0.7）时运行。它保留普通消息、错误结果、媒体结果、非可压缩工具结果以及最近五个可压缩工具结果组（同一助手轮次的并行工具调用按组计数），在至少节省 256 个估计 token 时，将更早的可压缩工具结果（`Read`、`Bash`、`Grep`、`Glob`、`WebFetch`、`WebSearch`、`Edit`、`Write`、`ApplyPatch`）中的全部文本块替换为 `[Old tool result content cleared]`。
 
-只有下一次模型请求使用缩短后的工具结果。会话记录保留原始消息。
+只有下一次主模型请求使用缩短后的工具结果；辅助请求（设置了 `purpose`）直接透传且不会消费或使待处理状态失效，过期或中止的请求信号会干净地丢弃待处理状态。会话记录保留原始消息。
 
 ## 设置
 
-本预设按窗口使用比例触发完全压缩。上游 ZCode 的默认窗口为 200000 token，计算阈值时会扣除输出预留量和 13000 token 缓冲区。连续失败三次后，上游会停止自动重试。上文列出的文件恢复上限也来自上游。上游微压缩按工具名筛选结果，保留最近五条符合条件的结果，至少节省 256 token 才会生效。[阈值策略](https://github.com/zai-org/ZCode/blob/fec975905a2abd4c07e35c40d51fa097a2258ec9/apps/zcode-cli/packages/core/src/compact/policy.ts) · [文件恢复](https://github.com/zai-org/ZCode/blob/fec975905a2abd4c07e35c40d51fa097a2258ec9/apps/zcode-cli/packages/core/src/runtime/helpers/compact-post-reminders.ts) · [微压缩](https://github.com/zai-org/ZCode/blob/fec975905a2abd4c07e35c40d51fa097a2258ec9/apps/zcode-cli/packages/core/src/compact/microcompact.ts)
+本预设按窗口使用比例触发完全压缩，采用上游 ZCode 的结构化 `<analysis>`/`<summary>` 提示词、文件恢复上限以及分组工具名微压缩规则，并配套由本 harness 管理的可恢复三次失败熔断策略（5 分钟冷却、16,384 token 增长阈值、半开探测及手动 `/compact` 成功重置）。[阈值策略](https://github.com/zai-org/ZCode/blob/82a618d43999f50b22115cfba5d602ec2c6b9e8b/apps/zcode-cli/packages/core/src/compact/policy.ts) · [压缩提示词](https://github.com/zai-org/ZCode/blob/82a618d43999f50b22115cfba5d602ec2c6b9e8b/apps/zcode-cli/packages/core/src/compact/prompt.ts) · [文件恢复](https://github.com/zai-org/ZCode/blob/82a618d43999f50b22115cfba5d602ec2c6b9e8b/apps/zcode-cli/packages/core/src/runtime/helpers/compact-post-reminders.ts) · [微压缩](https://github.com/zai-org/ZCode/blob/82a618d43999f50b22115cfba5d602ec2c6b9e8b/apps/zcode-cli/packages/core/src/compact/microcompact.ts)
 
 | 设置 | 默认值 | 作用 |
 | --- | --- | --- |

@@ -47,18 +47,33 @@ export class ZCodeFileTouches {
   /**
    * Stores a touch and assigns its next per-Agent recency number.
    *
+   * Matches upstream ZCode precedence: `read`, `write`, and `edit` always
+   * record/overwrite the latest touch for a canonical path, whereas `glob` and
+   * `grep` only record when no existing `read`/`write`/`edit` record exists so
+   * discovery searches never downgrade a restore-eligible touch.
+   *
    * @param agent Owner of the isolated touch ledger.
    * @param touch Record fields other than the generated `touchedAt`.
-   * @returns The record stored under `touch.path`.
+   * @returns The record stored under `touch.path` (or the preserved higher-precedence record).
    */
   record(
     agent: Agent,
     touch: Omit<ZCodeFileTouchRecord, "touchedAt">,
   ): ZCodeFileTouchRecord {
+    let records = this.records.get(agent);
+    const existing = records?.get(touch.path);
+    if (
+      (touch.sourceTool === "glob" || touch.sourceTool === "grep") &&
+      existing !== undefined &&
+      (existing.sourceTool === "read" ||
+        existing.sourceTool === "write" ||
+        existing.sourceTool === "edit")
+    ) {
+      return existing;
+    }
     const touchedAt = (this.counters.get(agent) ?? 0) + 1;
     this.counters.set(agent, touchedAt);
     const record = { ...touch, touchedAt };
-    let records = this.records.get(agent);
     if (records === undefined) {
       records = new Map();
       this.records.set(agent, records);

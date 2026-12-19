@@ -22,7 +22,10 @@ await test('Bash cannot write a protected file under a read-only sandbox', async
   const protectedFile = join(root, 'protected.txt')
   await writeFile(protectedFile, 'original')
 
-  const result = await call('Bash', { command: `printf altered > ${JSON.stringify(protectedFile)}` })
+  const cmd = process.platform === 'win32'
+    ? `Set-Content -LiteralPath '${protectedFile.replaceAll("'", "''")}' -Value 'altered'`
+    : `printf altered > ${JSON.stringify(protectedFile)}`
+  const result = await call('Bash', { command: cmd })
   assert.equal(await readFile(protectedFile, 'utf8'), 'original', 'the sandbox kept the protected file intact')
   assert.match(result.stderr, /read-only|denied|permission|operation not permitted/iu, `the denial reaches the model, got ${JSON.stringify(result)}`)
   assert.equal(result.stdout, '', 'the write produced no output')
@@ -38,6 +41,6 @@ await test('a policy without an enforcement provider leaves the row unregistered
   await writeFile(protectedFile, 'original')
 
   assert.equal(host.get('shell'), undefined, 'no confining shell is available')
-  assert.deepEqual(host.tools.schemas(agent), [], 'the tools row registered nothing')
+  assert.deepEqual(host.tools.getAll(agent), [], 'the tools row registered nothing')
   assert.equal(await readFile(protectedFile, 'utf8'), 'original', 'nothing ran without confinement')
 })

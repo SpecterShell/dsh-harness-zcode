@@ -41,7 +41,9 @@ export function createFakeModel(options: FakeModelOptions = {}) {
   const requests: FakeModelRequest[] = []
 
   class FakeModel extends (LlmAdapter as new () => HostValue) {
-    summary = options.reply ?? 'The prior work is summarized here.'
+    summary =
+      options.reply ??
+      '<analysis>Reviewed conversation.</analysis>\n<summary>\nThe prior work is summarized here.\n</summary>'
     fail = false
     contextWindow = options.contextWindow ?? 100_000
     /** Replies still to serve. Tests may push a step for one specific call. */

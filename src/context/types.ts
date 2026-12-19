@@ -15,6 +15,7 @@ export interface PromptSnapshot {
     readonly provider: string;
     readonly model: string;
   };
+  readonly contextKey?: string;
   readonly sections: readonly PromptSection[];
   readonly snapshotFingerprint: string;
 }

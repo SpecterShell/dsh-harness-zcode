@@ -12,14 +12,13 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import test from 'node:test'
 import type { TestContext } from 'node:test'
-import { native, mount, temporary } from '../../fixtures/native-host.ts'
+import { native, mount, mountSessions, createSession, localShellExecutor, temporary } from '../../fixtures/native-host.ts'
 import type { HostValue } from '../../fixtures/native-host.ts'
 import { createFakeModel } from '../../fixtures/fake-model.ts'
 import * as context from '../../../src/context/index.ts'
 import * as toolsRow from '../../../src/tools/index.ts'
 
 const { Context } = await native('cordis')
-const { SessionStore } = await native('dsh-session')
 const { LlmRuntime, createUserMessage } = await native('dsh-llm')
 const { TokenMeter } = await native('dsh-token-meter')
 const { SystemPrompt } = await native('dsh-system-prompt')
@@ -27,10 +26,10 @@ const { LocalFileSystem } = await native('dsh-fs-local')
 const { WorkingDirectoryService } = await native('dsh-working-directory')
 const { SessionProjectionRegistry } = await native('dsh-session-projection')
 const { ToolsService } = await native('dsh-tools')
-const { LocalBashExecutor } = await native('dsh-bash-local')
+const LocalShellExecutor = await localShellExecutor()
 const shellModule = await native('dsh-shell')
 const ShellExecutor = shellModule.default ?? shellModule
-const executorModule = await native('dsh-tool-executor-native')
+const executorModule = await native('dsh-tool-registry-native')
 const sandbox = await native('dsh-sandbox-policy')
 const SandboxPolicyService = sandbox.default ?? sandbox.SandboxPolicyService
 
@@ -38,8 +37,8 @@ async function setup(t: TestContext) {
   const host = new Context() as HostValue
   t.after(() => host.fiber.dispose())
   const workspace = await temporary(t)
+  await mountSessions(host)
   await mount(host, SessionProjectionRegistry)
-  await mount(host, SessionStore)
   await mount(host, LlmRuntime)
   await mount(host, TokenMeter)
   await mount(host, SystemPrompt)
@@ -47,7 +46,7 @@ async function setup(t: TestContext) {
   await mount(host, WorkingDirectoryService, { defaultDirectory: workspace })
   await mount(host, SandboxPolicyService, { mode: 'workspace-write', workspaceRoot: workspace })
   await mount(host, ShellExecutor)
-  await mount(host, LocalBashExecutor, { cwd: workspace, graceMs: 100 })
+  await mount(host, LocalShellExecutor, { cwd: workspace, graceMs: 100 })
   await mount(host, ToolsService)
   await mount(host, executorModule)
   const { model } = createFakeModel({ reply: '- Deploys go through staging.' })
@@ -72,9 +71,9 @@ async function fire(host: HostValue, event: string, payload: unknown) {
 
 test('a split-cwd sibling receives the index and the link resolves to the fact', { timeout: 60_000 }, async (t) => {
   const { host, workspace } = await setup(t)
-  // Both sessions are created at one fixed sandbox workspace root. Their
-  // effective cwd then moves independently through the real working-directory
-  // service, which is what separates the root from the cwd.
+  // Both sessions share one host-authorized sandbox workspace root (`repo`)
+  // while their mutable working directories move independently to `packages/a`
+  // and `packages/b`.
   const repo = join(workspace, 'repo')
   const authorCwd = join(repo, 'packages/a')
   const siblingCwd = join(repo, 'packages/b')
@@ -83,12 +82,18 @@ test('a split-cwd sibling receives the index and the link resolves to the fact',
   await writeFile(join(authorCwd, 'AGENTS.md'), 'workspace rule\n', 'utf8')
   await mkdir(join(repo, '.zcode/memory'), { recursive: true })
 
-  const authorSession = host.sessions.create(undefined, { meta: { cwd: repo } })
+  // In DSH 0.3.x, SandboxPolicyService.resolve() follows workingDirectory.get(session);
+  // pin the policy root to `repo` here to model a fixed repo-wide sandbox policy.
+  const origResolve = host.sandboxPolicy.resolve.bind(host.sandboxPolicy)
+  host.sandboxPolicy.resolve = (req: HostValue) => ({ ...origResolve(req), workspaceRoot: repo })
+
+  const authorSession = await createSession(host, undefined, { meta: { cwd: repo } })
   authorSession.append('request/header', {
     header: { config: { provider: 'fake', model: 'fake' } },
     reason: 'initial',
   })
   sandbox.setSandboxMode(authorSession, 'workspace-write')
+  authorSession.append('turn/start', { turn: 1 })
   authorSession.append(
     'user/message',
     createUserMessage({
@@ -97,6 +102,7 @@ test('a split-cwd sibling receives the index and the link resolves to the fact',
     }),
     { surfaceOp: 'append' },
   )
+  authorSession.append('turn/end', { turn: 1 })
   const author = agentFor(authorSession)
   const signal = new AbortController().signal
   await host.workingDirectory.set(author, authorCwd, signal)
@@ -115,7 +121,7 @@ test('a split-cwd sibling receives the index and the link resolves to the fact',
   assert.match(index, /FACTS\.md/, 'the index carries no link to the fact')
 
   // A fresh sibling session in another cwd, same workspace root.
-  const siblingSession = host.sessions.create(undefined, { meta: { cwd: repo } })
+  const siblingSession = await createSession(host, undefined, { meta: { cwd: repo } })
   siblingSession.append('request/header', {
     header: { config: { provider: 'fake', model: 'fake' } },
     reason: 'initial',

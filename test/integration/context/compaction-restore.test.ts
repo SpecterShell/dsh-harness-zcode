@@ -13,22 +13,21 @@ import { mkdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import test from 'node:test'
 import type { TestContext } from 'node:test'
-import { native, mount, temporary } from '../../fixtures/native-host.ts'
+import { native, mount, mountSessions, createSession, localShellExecutor, temporary } from '../../fixtures/native-host.ts'
 import type { HostValue } from '../../fixtures/native-host.ts'
 import { createFakeModel } from '../../fixtures/fake-model.ts'
 import * as context from '../../../src/context/index.ts'
 import * as toolsRow from '../../../src/tools/index.ts'
 
 const { Context } = await native('cordis')
-const { SessionStore } = await native('dsh-session')
 const { LlmRuntime, createUserMessage } = await native('dsh-llm')
 const { TokenMeter } = await native('dsh-token-meter')
 const { SystemPrompt } = await native('dsh-system-prompt')
 const { ToolsService } = await native('dsh-tools')
-const { LocalBashExecutor } = await native('dsh-bash-local')
+const LocalShellExecutor = await localShellExecutor()
 const shellModule = await native('dsh-shell')
 const ShellExecutor = shellModule.default ?? shellModule
-const executorModule = await native('dsh-tool-executor-native')
+const executorModule = await native('dsh-tool-registry-native')
 const { LocalFileSystem } = await native('dsh-fs-local')
 const { WorkingDirectoryService } = await native('dsh-working-directory')
 const { SessionProjectionRegistry } = await native('dsh-session-projection')
@@ -39,8 +38,8 @@ async function setup(t: TestContext) {
   const host = new Context() as HostValue
   t.after(() => host.fiber.dispose())
   const workspace = await temporary(t)
+  await mountSessions(host)
   await mount(host, SessionProjectionRegistry)
-  await mount(host, SessionStore)
   await mount(host, LlmRuntime)
   await mount(host, TokenMeter)
   await mount(host, SystemPrompt)
@@ -48,7 +47,7 @@ async function setup(t: TestContext) {
   await mount(host, WorkingDirectoryService, { defaultDirectory: workspace })
   await mount(host, SandboxPolicyService, { mode: 'workspace-write', workspaceRoot: workspace })
   await mount(host, ShellExecutor)
-  await mount(host, LocalBashExecutor, { cwd: workspace, graceMs: 100 })
+  await mount(host, LocalShellExecutor, { cwd: workspace, graceMs: 100 })
   await mount(host, ToolsService)
   await mount(host, executorModule)
   const { model } = createFakeModel()
@@ -56,7 +55,7 @@ async function setup(t: TestContext) {
   await mount(host, toolsRow)
   await mount(host, context, {})
 
-  const session = host.sessions.create(undefined, { meta: { cwd: workspace } })
+  const session = await createSession(host, undefined, { meta: { cwd: workspace } })
   session.append('request/header', {
     header: { config: { provider: 'fake', model: 'fake' }, cwd: workspace },
     reason: 'initial',
@@ -109,7 +108,7 @@ function afterSummary(session: HostValue, summary: string): string {
 }
 
 test('the newest five of seven files read through the tool are restored', async (t) => {
-  const { host, session, agent, workspace, model } = await setup(t)
+  const { host, session, agent, workspace } = await setup(t)
   const names = ['a.txt', 'b.txt', 'c.txt', 'd.txt', 'e.txt', 'f.txt', 'g.txt']
   for (const name of names) await writeFile(join(workspace, name), `content of ${name}\n`, 'utf8')
   for (const [index, name] of names.entries()) {
@@ -117,7 +116,7 @@ test('the newest five of seven files read through the tool are restored', async 
   }
 
   await (await compactionOf(host)).compactNow(agent, new AbortController().signal)
-  const restored = afterSummary(session, model.summary)
+  const restored = afterSummary(session, 'The prior work is summarized here.')
 
   for (const name of ['c.txt', 'd.txt', 'e.txt', 'f.txt', 'g.txt']) {
     assert.match(restored, new RegExp(`content of ${name}`), `${name} was not restored`)
@@ -131,7 +130,7 @@ test('the newest five of seven files read through the tool are restored', async 
 })
 
 test('instruction files and the memory index are never restored', async (t) => {
-  const { host, session, agent, workspace, model } = await setup(t)
+  const { host, session, agent, workspace } = await setup(t)
   await writeFile(join(workspace, 'AGENTS.md'), 'workspace instruction body\n', 'utf8')
   await mkdir(join(workspace, '.zcode/memory'), { recursive: true })
   await writeFile(join(workspace, '.zcode/memory/MEMORY.md'), 'memory index body\n', 'utf8')
@@ -141,7 +140,7 @@ test('instruction files and the memory index are never restored', async (t) => {
   await read(host, agent, 'call-code', join(workspace, 'code.ts'))
 
   await (await compactionOf(host)).compactNow(agent, new AbortController().signal)
-  const restored = afterSummary(session, model.summary)
+  const restored = afterSummary(session, 'The prior work is summarized here.')
 
   assert.match(restored, /export const value = 1/, 'the ordinary read file was not restored')
   assert.doesNotMatch(restored, /workspace instruction body/, 'an instruction file was restored')
@@ -149,12 +148,12 @@ test('instruction files and the memory index are never restored', async (t) => {
 })
 
 test('a file over the per-file cap becomes a reference notice', async (t) => {
-  const { host, session, agent, workspace, model } = await setup(t)
+  const { host, session, agent, workspace } = await setup(t)
   await writeFile(join(workspace, 'big.txt'), 'x'.repeat(6_000 * 4), 'utf8')
   await read(host, agent, 'call-big', join(workspace, 'big.txt'))
 
   await (await compactionOf(host)).compactNow(agent, new AbortController().signal)
-  const restored = afterSummary(session, model.summary)
+  const restored = afterSummary(session, 'The prior work is summarized here.')
 
   assert.match(restored, /too large to include/, 'no reference notice for the oversize file')
   assert.doesNotMatch(restored, /x{400}/, 'the oversize body was restored inline')
@@ -193,16 +192,16 @@ test('a summary truncated at the token cap fails closed', async (t) => {
 })
 
 test('a second compaction restores current disk content', async (t) => {
-  const { host, session, agent, workspace, model } = await setup(t)
+  const { host, session, agent, workspace } = await setup(t)
   await writeFile(join(workspace, 'a.txt'), 'first version of a\n', 'utf8')
   await read(host, agent, 'call-a', join(workspace, 'a.txt'))
   await (await compactionOf(host)).compactNow(agent, new AbortController().signal)
-  assert.match(afterSummary(session, model.summary), /first version of a/)
+  assert.match(afterSummary(session, 'The prior work is summarized here.'), /first version of a/)
 
   await writeFile(join(workspace, 'a.txt'), 'second version of a\n', 'utf8')
   await read(host, agent, 'call-a2', join(workspace, 'a.txt'))
   await (await compactionOf(host)).compactNow(agent, new AbortController().signal)
 
-  const restored = afterSummary(session, model.summary)
+  const restored = afterSummary(session, 'The prior work is summarized here.')
   assert.match(restored, /second version of a/, 'the second compaction restored stale content')
 })

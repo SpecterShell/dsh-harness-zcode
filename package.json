@@ -1,6 +1,6 @@
 {
   "name": "@spectershell/dsh-harness-zcode",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "ZCode agent preset for DeepSeek Harness",
   "type": "module",
   "license": "Apache-2.0",
@@ -24,7 +24,7 @@
   "packageManager": "pnpm@12.18.0",
   "engines": {
     "node": ">=24.9.0",
-    "dsh": ">=0.2.2-rc.3 <0.3.0"
+    "dsh": ">=0.3.0-rc.1 <0.4.0-0"
   },
   "main": "./lib/index.js",
   "types": "./lib/index.d.ts",
@@ -45,6 +45,10 @@
     "./surface": {
       "types": "./lib/surface.d.ts",
       "default": "./lib/surface.js"
+    },
+    "./observation": {
+      "types": "./lib/observation.d.ts",
+      "default": "./lib/observation.js"
     },
     "./cordis.patch.yml": "./cordis.patch.yml",
     "./locale/*.json": "./locale/*.json",
@@ -75,9 +79,9 @@
   "scripts": {
     "build": "tsc -p tsconfig.build.json && tsdown",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "test": "node --test --test-concurrency=1 \"test/*.test.ts\" \"test/context/*.test.ts\" \"test/tools/*.test.ts\" \"test/integration/*.test.ts\" \"test/integration/*/*.test.ts\" \"test/pack/*.test.ts\"",
+    "test": "node --import ./test/fixtures/register-native-peers.ts --test --test-concurrency=1 \"test/*.test.ts\" \"test/context/*.test.ts\" \"test/tools/*.test.ts\" \"test/integration/*.test.ts\" \"test/integration/*/*.test.ts\" \"test/pack/*.test.ts\"",
     "test:unit": "node --test --test-concurrency=1 \"test/*.test.ts\"",
-    "test:proofs": "node --test --test-concurrency=1 \"test/integration/*.test.ts\" \"test/integration/*/*.test.ts\"",
+    "test:proofs": "node --import ./test/fixtures/register-native-peers.ts --test --test-concurrency=1 \"test/integration/*.test.ts\" \"test/integration/*/*.test.ts\"",
     "test:pack": "node --test --test-concurrency=1 \"test/pack/*.test.ts\"",
     "prepack": "pnpm run build",
     "clean": "node -e \"require('node:fs').rmSync('lib', { recursive: true, force: true })\""
@@ -87,21 +91,26 @@
     "provenance": true
   },
   "dependencies": {
-    "@deepseek-ai/schemastery": "~3.19.0"
+    "@deepseek-ai/schemastery": "~3.19.0",
+    "diff": "^9.0.0",
+    "marked": "16.4.2"
   },
   "peerDependencies": {
     "@deepseek-ai/cordis": "^4.1.0",
-    "@deepseek-ai/dsh-agent": ">=0.2.2-rc.3 <0.3.0",
-    "@deepseek-ai/dsh-fs": ">=0.2.2-rc.3 <0.3.0",
-    "@deepseek-ai/dsh-scope": ">=0.2.2-rc.3 <0.3.0",
-    "@deepseek-ai/dsh-subprocess": ">=0.2.2-rc.3 <0.3.0",
-    "@deepseek-ai/dsh-tools": ">=0.2.2-rc.3 <0.3.0",
-    "@deepseek-ai/dsh-working-directory": ">=0.2.2-rc.3 <0.3.0"
+    "@deepseek-ai/dsh-agent": ">=0.3.0-rc.1 <0.4.0-0",
+    "@deepseek-ai/dsh-fs": ">=0.3.0-rc.1 <0.4.0-0",
+    "@deepseek-ai/dsh-fs-observation-policy": ">=0.3.0-rc.1 <0.4.0-0",
+    "@deepseek-ai/dsh-scope": ">=0.3.0-rc.1 <0.4.0-0",
+    "@deepseek-ai/dsh-session": ">=0.3.0-rc.1 <0.4.0-0",
+    "@deepseek-ai/dsh-session-store": ">=0.3.0-rc.1 <0.4.0-0",
+    "@deepseek-ai/dsh-subprocess": ">=0.3.0-rc.1 <0.4.0-0",
+    "@deepseek-ai/dsh-tools": ">=0.3.0-rc.1 <0.4.0-0",
+    "@deepseek-ai/dsh-working-directory": ">=0.3.0-rc.1 <0.4.0-0"
   },
   "devDependencies": {
-    "@types/node": "^26.6.6",
-    "@types/react": "^19.3.0",
-    "tsdown": "^0.23.7",
+    "@types/node": "^26.6.12",
+    "@types/react": "^19.3.4",
+    "tsdown": "^0.23.10",
     "typescript": "^7.0.2"
   }
 }

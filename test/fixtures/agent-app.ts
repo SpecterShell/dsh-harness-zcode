@@ -11,7 +11,7 @@ import type { TestContext } from 'node:test'
 import { mkdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { native, mount, temporary } from './native-host.ts'
+import { native, mount, mountSessions, localShellExecutor, temporary } from './native-host.ts'
 import type { HostValue } from './native-host.ts'
 import { createFakeModel } from './fake-model.ts'
 import type { FakeModelOptions } from './fake-model.ts'
@@ -47,15 +47,14 @@ export async function agentApp(t: TestContext, buildScript: (workspace: string) 
   const { loadOverlayPatches } = await native('dsh-app-boot')
   const { SystemPrompt } = await native('dsh-system-prompt')
   const { ToolsService } = await native('dsh-tools')
-  const executor = await native('dsh-tool-executor-native')
-  const { SessionStore } = await native('dsh-session')
+  const executor = await native('dsh-tool-registry-native')
   const { SessionProjectionRegistry } = await native('dsh-session-projection')
   const { LocalFileSystem } = await native('dsh-fs-local')
   const { LocalSubprocessRuntime } = await native('dsh-subprocess-local')
   const { WorkingDirectoryService } = await native('dsh-working-directory')
   const { SandboxPolicyService } = await native('dsh-sandbox-policy')
   const LocalSandboxProvider = (await native('dsh-sandbox-local')).default
-  const { LocalBashExecutor } = await native('dsh-bash-local')
+  const LocalShellExecutor = await localShellExecutor()
   const { TokenMeter } = await native('dsh-token-meter')
   const { AgentRegistry } = await native('dsh-agent')
   const AgentLoop = (await native('dsh-agent-loop')).default
@@ -80,6 +79,7 @@ export async function agentApp(t: TestContext, buildScript: (workspace: string) 
   const contextRow = await import('../../src/context/index.ts')
   const toolsRow = await import('../../src/tools/index.ts')
   const surfaceRow = await import('../../src/surface.ts')
+  const observationRow = await import('../../src/observation.ts')
 
   const host = new Context()
   t.after(() => host.fiber.dispose())
@@ -97,6 +97,7 @@ export async function agentApp(t: TestContext, buildScript: (workspace: string) 
     ['zcode-tools', toolsRow],
     ['zcode-surface', surfaceRow],
     ['time-context', timeContext],
+    ['zcode-observation-policy', observationRow],
     ['command-compact', commandCompact],
     ['skill-filesystem', skillFilesystem],
     ['tool-skill', toolSkill],
@@ -105,18 +106,18 @@ export async function agentApp(t: TestContext, buildScript: (workspace: string) 
     ['tool-subagent-control', toolSubagentControl],
     ['tool-subagent', toolSubagent],
   ])) loader.builtins[name] = module
+  await mountSessions(host)
+  await mount(host, SessionProjectionRegistry)
   await loader.create({ name: 'cordis:prompt', config: { includeHarnessIdentity: false } })
   await loader.create({ name: 'cordis:tools' })
   await loader.create({ name: 'cordis:executor' })
 
-  await mount(host, SessionStore)
-  await mount(host, SessionProjectionRegistry)
   await mount(host, LocalFileSystem, { cwd: workspace })
   await mount(host, WorkingDirectoryService, { defaultDirectory: workspace })
   await mount(host, LocalSubprocessRuntime)
   await mount(host, SandboxPolicyService, { mode: 'read-only', workspaceRoot: workspace })
   await mount(host, LocalSandboxProvider)
-  await mount(host, LocalBashExecutor, { cwd: workspace, graceMs: 100 })
+  await mount(host, LocalShellExecutor, { cwd: workspace, graceMs: 100 })
   await mount(host, TokenMeter)
   await mount(host, AgentRegistry)
   await mount(host, CommandRuntime)
@@ -139,7 +140,8 @@ export async function agentApp(t: TestContext, buildScript: (workspace: string) 
   await mount(host, AgentPresetRegistry, { default: 'zcode' })
   const presets = host.agentPresets
   const patchPath = fileURLToPath(new URL('../../cordis.patch.yml', import.meta.url))
-  const rows = applyEntryPatches([], loadOverlayPatches('zcode-e2e', patchPath))
+  const patched = applyEntryPatches([], loadOverlayPatches('zcode-e2e', patchPath))
+  const rows = Array.isArray(patched) ? patched : patched.data
   const preset = rows.find((row: HostValue) => row.id === 'preset-zcode')
   if (preset === undefined) throw new Error('the zcode preset row is missing')
   const bind = (plugins: HostValue[]): HostValue[] => plugins.map((row: HostValue) => {
@@ -149,6 +151,9 @@ export async function agentApp(t: TestContext, buildScript: (workspace: string) 
     if (name === '@spectershell/dsh-harness-zcode/tools') return { ...row, name: 'cordis:zcode-tools' }
     if (name === '@spectershell/dsh-harness-zcode/surface') return { ...row, name: 'cordis:zcode-surface' }
     if (name === '@deepseek-ai/dsh-time-context') return { ...row, name: 'cordis:time-context' }
+    if (name === '@spectershell/dsh-harness-zcode/observation') {
+      return { ...row, name: 'cordis:zcode-observation-policy' }
+    }
     if (name === '@deepseek-ai/dsh-command-compact') return { ...row, name: 'cordis:command-compact' }
     if (name === '@deepseek-ai/dsh-skill-filesystem') return { ...row, name: 'cordis:skill-filesystem' }
     if (name === '@deepseek-ai/dsh-tool-skill') return { ...row, name: 'cordis:tool-skill' }

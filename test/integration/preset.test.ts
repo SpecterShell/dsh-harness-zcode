@@ -4,28 +4,28 @@
  * implementations of every row.
  */
 import assert from 'node:assert/strict'
-import { writeFile } from 'node:fs/promises'
+import { readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
-import { mount, native, temporary } from '../fixtures/native-host.ts'
+import { mount, mountSessions, createSession, localShellExecutor, native, temporary } from '../fixtures/native-host.ts'
 import type { HostValue } from '../fixtures/native-host.ts'
 
 const { Context } = await native('cordis')
 const { Loader, Group } = await native('cordis-plugin-loader')
 const { applyEntryPatches } = await native('cordis-plugin-include')
 const { loadOverlayPatches } = await native('dsh-app-boot')
-const { SystemPrompt } = await native('dsh-system-prompt')
+const { SystemPrompt, renderPrompt } = await native('dsh-system-prompt')
 const { ToolsService } = await native('dsh-tools')
-const executor = await native('dsh-tool-executor-native')
-const { SessionStore } = await native('dsh-session')
+const { ToolStep } = await native('dsh-tools/pipeline')
+const executor = await native('dsh-tool-registry-native')
 const { SessionProjectionRegistry } = await native('dsh-session-projection')
 const { LocalFileSystem } = await native('dsh-fs-local')
 const { LocalSubprocessRuntime } = await native('dsh-subprocess-local')
 const { WorkingDirectoryService } = await native('dsh-working-directory')
 const { TokenMeter } = await native('dsh-token-meter')
 const { SandboxPolicyService } = await native('dsh-sandbox-policy')
-const { LocalBashExecutor } = await native('dsh-bash-local')
+const LocalShellExecutor = await localShellExecutor()
 const LocalSandboxProvider = (await native('dsh-sandbox-local')).default
 const { AgentRegistry } = await native('dsh-agent')
 const AgentPreset = await native('dsh-agent-preset')
@@ -48,12 +48,13 @@ const toolWorkflow = await native('dsh-tool-workflow')
 const toolSubagentControl = await native('dsh-tool-subagent-control')
 const toolSubagent = await native('dsh-tool-subagent')
 const NodePtcRuntime = (await native('dsh-ptc-runtime-node')).default
-const toolExecutorPtc = await native('dsh-tool-executor-ptc')
+const toolRegistryPtc = await native('dsh-tool-registry-ptc')
 
 const hostRow = await import('../../src/host.ts')
 const contextRow = await import('../../src/context/index.ts')
 const toolsRow = await import('../../src/tools/index.ts')
 const surfaceRow = await import('../../src/surface.ts')
+const observationRow = await import('../../src/observation.ts')
 
 const ZCODE_TOOLS = ['Bash', 'Edit', 'Read', 'Write']
 const SEARCH_TOOLS = ['Glob', 'Grep']
@@ -67,7 +68,7 @@ const DELEGATION_TOOLS = [
   'wait_agent',
   'workflow',
 ]
-const INSPECT_TOOLS = ['cordis_inspect_list', 'cordis_inspect_query']
+const INSPECT_TOOLS = ['cordis_inspect']
 
 interface PresetRow {
   id?: string
@@ -88,6 +89,12 @@ function builtinRows(rows: PresetRow[], bindings: Map<string, string>): PresetRo
   })
 }
 
+function flattenedPlugins(rows: HostValue[]): HostValue[] {
+  return rows.flatMap(row => row.group === true
+    ? [row, ...flattenedPlugins(row.config as HostValue[])]
+    : [row])
+}
+
 function hostTool(name: string) {
   return {
     name,
@@ -103,7 +110,8 @@ function hostTool(name: string) {
 
 await test('the patch declares the four exact ZCode preset identities and compositions', () => {
   const patchPath = fileURLToPath(new URL('../../cordis.patch.yml', import.meta.url))
-  const rows = applyEntryPatches([], loadOverlayPatches('zcode-test', patchPath))
+  const patched = applyEntryPatches([], loadOverlayPatches('zcode-test', patchPath))
+  const rows = Array.isArray(patched) ? patched : patched.data
   assert.equal(rows[0]?.id, '@spectershell/dsh-harness-zcode')
   assert.equal(rows[0]?.name, '@spectershell/dsh-harness-zcode')
 
@@ -124,7 +132,25 @@ await test('the patch declares the four exact ZCode preset identities and compos
     assert.ok(context?.group, `${id} has an isolated context group`)
     assert.ok(context.config.some((plugin: HostValue) => plugin.name === '@spectershell/dsh-harness-zcode/context'))
     assert.ok(context.config.some((plugin: HostValue) => plugin.name === '@deepseek-ai/dsh-command-compact'))
-    assert.ok(row.config.plugins.some((plugin: HostValue) => plugin.name === '@spectershell/dsh-harness-zcode/tools'))
+    const files = row.config.plugins.find((plugin: HostValue) => plugin.id === 'zcode-files')
+    assert.deepEqual(files?.isolate, { zcodeObservationPolicy: true }, `${id} isolates its private policy service`)
+    const plugins = flattenedPlugins(row.config.plugins)
+    const policyRows = plugins.filter(
+      (plugin: HostValue) => plugin.name === '@spectershell/dsh-harness-zcode/observation',
+    )
+    assert.equal(policyRows.length, 1, `${id} mounts one observation policy`)
+    assert.equal(
+      plugins.some((plugin: HostValue) => plugin.name === '@deepseek-ai/dsh-fs-observation-policy'),
+      false,
+      `${id} does not install the native event policy on the host bus`,
+    )
+    assert.ok(
+      plugins.indexOf(policyRows[0]) < plugins.findIndex(
+        (plugin: HostValue) => plugin.name === '@spectershell/dsh-harness-zcode/tools',
+      ),
+      `${id} mounts the observation policy before its filesystem tools`,
+    )
+    assert.ok(plugins.some((plugin: HostValue) => plugin.name === '@spectershell/dsh-harness-zcode/tools'))
     assert.ok(row.config.plugins.some((plugin: HostValue) => plugin.name === '@spectershell/dsh-harness-zcode/surface'))
   }
 
@@ -136,9 +162,27 @@ await test('the patch declares the four exact ZCode preset identities and compos
     allow: ['Bash', 'Edit', 'Glob', 'Grep', 'Read', 'Write', 'skill'],
   })
   assert.deepEqual(extended.config.plugins.find((row: HostValue) => row.id === 'surface').config.deny, [
-    'read', 'write', 'edit', 'glob', 'grep', 'bash', 'pwsh',
+    'read', 'write', 'edit', 'apply_patch', 'glob', 'grep', 'bash', 'pwsh',
   ])
-  assert.ok(ptc.config.plugins.some((row: HostValue) => row.id === 'tool-executor-ptc'))
+  assert.ok(ptc.config.plugins.some((row: HostValue) => row.id === 'tool-registry-ptc'))
+  const strictContext = strict.config.plugins.find((row: HostValue) => row.id === 'context')
+  const ptcContext = ptc.config.plugins.find((row: HostValue) => row.id === 'context')
+  const creatorContext = creator.config.plugins.find((row: HostValue) => row.id === 'context')
+  assert.deepEqual(
+    ptcContext.config.find((row: HostValue) => row.id === 'zcode-context').config,
+    { completePersona: false, suppressHarnessContext: true },
+    'zcode-ptc sets completePersona: false and suppressHarnessContext: true explicitly',
+  )
+  assert.deepEqual(
+    creatorContext.config.find((row: HostValue) => row.id === 'zcode-context').config,
+    { suppressHarnessContext: false },
+    'zcode-creator sets suppressHarnessContext: false on its own context group',
+  )
+  assert.equal(
+    strictContext.config.find((row: HostValue) => row.id === 'zcode-context').config,
+    undefined,
+    'creator context config does not mutate the shared zcode-context anchor',
+  )
   assert.ok(creator.config.plugins.some((row: HostValue) => row.id === 'tool-cordis'))
   assert.ok(creator.config.plugins.some((row: HostValue) => row.id === 'tool-plugin-manager'))
   assert.ok(creator.config.plugins.some((row: HostValue) => row.id === 'tool-plugin-market'))
@@ -149,21 +193,133 @@ await test('the patch declares the four exact ZCode preset identities and compos
     'Grep',
     'Read',
     'Write',
-    'cordis_inspect_list',
-    'cordis_inspect_query',
+    'cordis_inspect',
     'plugin_manager',
     'plugin_market',
     'skill',
   ])
+
+  // Verify realistic existing-profile overlay and host `applyEntryPatches` override semantics:
+  // 1) Overlaying cordis.patch.yml onto an existing profile preserves existing presets and user plugins.
+  // 2) Patching an existing preset's entry-level property (e.g. `disabled`) preserves nested config/isolation.
+  // 3) Patching a nested group entry directly by id (the host-supported way in `cordis-plugin-include`
+  //    to override a nested plugin config without replacing the parent group's `config` array) updates
+  //    only that target entry while preserving sibling plugins and isolation settings.
+  const existingProfile: PresetRow[] = [
+    {
+      id: 'preset-standard',
+      name: '@deepseek-ai/dsh-agent-preset',
+      config: { id: 'standard', name: 'Standard', order: 1, plugins: [{ id: 'std-tools', name: '@deepseek-ai/dsh-tools' }] },
+    },
+    {
+      id: 'user-custom-plugin',
+      name: 'custom-user-plugin',
+      config: { flag: true },
+    },
+    {
+      id: 'user-group',
+      name: 'cordis:group',
+      group: true,
+      isolate: { customSvc: true },
+      config: [
+        { id: 'user-child-a', name: 'example:a', config: { keep: 1 } },
+        { id: 'user-child-b', name: 'example:b', config: { keep: 2 } },
+      ],
+    },
+  ]
+  const overlaid = applyEntryPatches(existingProfile, [
+    ...loadOverlayPatches('zcode-test', patchPath),
+    { id: 'preset-zcode-creator', disabled: true },
+    { id: 'user-child-a', config: { keep: 99 } },
+  ])
+  const overlaidRows = Array.isArray(overlaid) ? overlaid : overlaid.data
+  assert.deepEqual(
+    overlaidRows.find((row: HostValue) => row.id === 'preset-standard'),
+    existingProfile[0],
+    'overlaying cordis.patch.yml onto an existing profile preserves existing presets untouched',
+  )
+  assert.deepEqual(
+    overlaidRows.find((row: HostValue) => row.id === 'user-custom-plugin'),
+    existingProfile[1],
+    'overlaying cordis.patch.yml onto an existing profile preserves unrelated user plugins',
+  )
+  const patchedGroup = overlaidRows.find((row: HostValue) => row.id === 'user-group')
+  assert.deepEqual(patchedGroup?.isolate, { customSvc: true }, 'patching nested group child preserves parent group isolation')
+  assert.deepEqual(patchedGroup?.config[0]?.config, { keep: 99 }, 'nested child id patch updates target child config')
+  assert.deepEqual(patchedGroup?.config[1]?.config, { keep: 2 }, 'nested child id patch preserves sibling child config')
+  const overriddenCreator = overlaidRows.find((row: HostValue) => row.id === 'preset-zcode-creator')
+  assert.equal(overriddenCreator?.disabled, true, 'partial entry override applies disabled flag')
+  assert.equal(overriddenCreator?.config.id, 'zcode-creator', 'partial entry override preserves preset config')
+  const overriddenCreatorContext = overriddenCreator?.config.plugins.find((p: HostValue) => p.id === 'context')
+  assert.deepEqual(
+    overriddenCreatorContext?.isolate,
+    { compaction: true, microcompaction: true },
+    'partial entry override preserves nested context group isolation',
+  )
+  assert.deepEqual(
+    overriddenCreatorContext?.config.find((p: HostValue) => p.id === 'zcode-context')?.config,
+    { suppressHarnessContext: false },
+    'partial entry override preserves nested zcode-context settings',
+  )
+  assert.deepEqual(
+    overriddenCreator?.config.plugins.find((p: HostValue) => p.id === 'zcode-files')?.isolate,
+    { zcodeObservationPolicy: true },
+    'partial entry override preserves nested zcode-files isolation',
+  )
+  // Also establish host `applyEntryPatches` contract explicitly: replacing `config` on a non-group
+  // preset entry replaces `config` wholesale (DSH does not deep-merge non-group `config`), so
+  // profile-level preset customization must supply the full preset config or patch entry-level keys.
+  const wholesaleCheck = applyEntryPatches(overlaidRows, [
+    { id: 'preset-zcode-creator', config: { description: 'Only description' } },
+  ])
+  const wholesaleRows = Array.isArray(wholesaleCheck) ? wholesaleCheck : wholesaleCheck.data
+  assert.deepEqual(
+    wholesaleRows.find((row: HostValue) => row.id === 'preset-zcode-creator')?.config,
+    { description: 'Only description' },
+    'cordis-plugin-include replaces non-group config wholesale rather than deep-merging',
+  )
+
+  // Supported full-config customization of an existing resolved ZCode creator preset
+  // preserves its complete composition (`description`/`order` updated, both compaction isolation keys,
+  // `suppressHarnessContext: false`, `command-compact`, `zcodeObservationPolicy`, creator tools).
+  const baseCreator = overlaidRows.find((row: HostValue) => row.id === 'preset-zcode-creator')
+  assert.ok(baseCreator, 'base creator entry exists')
+  const customizedProfile = applyEntryPatches(overlaidRows, [
+    {
+      id: 'preset-zcode-creator',
+      disabled: false,
+      config: {
+        ...baseCreator.config,
+        description: 'Custom ZCode Creator Description',
+        order: 99,
+      },
+    },
+  ])
+  const customizedRows = Array.isArray(customizedProfile) ? customizedProfile : customizedProfile.data
+  const customizedCreator = customizedRows.find((row: HostValue) => row.id === 'preset-zcode-creator')
+  assert.equal(customizedCreator?.disabled, false)
+  assert.equal(customizedCreator?.config.description, 'Custom ZCode Creator Description')
+  assert.equal(customizedCreator?.config.order, 99)
+  const customCtx = customizedCreator?.config.plugins.find((p: HostValue) => p.id === 'context')
+  assert.deepEqual(customCtx?.isolate, { compaction: true, microcompaction: true })
+  assert.deepEqual(customCtx?.config.find((p: HostValue) => p.id === 'zcode-context')?.config, {
+    suppressHarnessContext: false,
+  })
+  assert.ok(customCtx?.config.some((p: HostValue) => p.id === 'command-compact'), 'customized creator retains command-compact')
+  assert.deepEqual(customizedCreator?.config.plugins.find((p: HostValue) => p.id === 'zcode-files')?.isolate, {
+    zcodeObservationPolicy: true,
+  })
+  assert.ok(customizedCreator?.config.plugins.some((p: HostValue) => p.id === 'tool-cordis'))
+  assert.ok(customizedCreator?.config.plugins.some((p: HostValue) => p.id === 'tool-plugin-manager'))
+  assert.ok(customizedCreator?.config.plugins.some((p: HostValue) => p.id === 'tool-plugin-market'))
 })
 
 await test('the real registry mounts all scopes and enforces their inherited-tool contracts', { timeout: 60_000 }, async t => {
+  const host = new Context()
+  t.after(() => host.fiber.dispose())
   const root = await temporary(t)
   const readable = join(root, 'ptc-visible.txt')
   await writeFile(readable, 'visible through nested ZCode Read\n')
-
-  const host = new Context()
-  t.after(() => host.fiber.dispose())
   const loaderFiber = host.plugin(Loader, { baseUrl: import.meta.url })
   await loaderFiber.await()
   const loader = host.loader
@@ -177,6 +333,7 @@ await test('the real registry mounts all scopes and enforces their inherited-too
     ['@spectershell/dsh-harness-zcode/context', 'zcode-context'],
     ['@spectershell/dsh-harness-zcode/tools', 'zcode-tools'],
     ['@spectershell/dsh-harness-zcode/surface', 'zcode-surface'],
+    ['@spectershell/dsh-harness-zcode/observation', 'zcode-observation-policy'],
     ['@deepseek-ai/dsh-time-context', 'time-context'],
     ['@deepseek-ai/dsh-skill-filesystem', 'skill-filesystem'],
     ['@deepseek-ai/dsh-tool-skill', 'tool-skill'],
@@ -185,7 +342,7 @@ await test('the real registry mounts all scopes and enforces their inherited-too
     ['@deepseek-ai/dsh-workflow-ptc', 'workflow-ptc'],
     ['@deepseek-ai/dsh-tool-workflow', 'tool-workflow'],
     ['@deepseek-ai/dsh-command-compact', 'command-compact'],
-    ['@deepseek-ai/dsh-tool-executor-ptc', 'tool-executor-ptc'],
+    ['@deepseek-ai/dsh-tool-registry-ptc', 'tool-registry-ptc'],
     ['@deepseek-ai/dsh-tool-cordis', 'tool-cordis'],
     ['@deepseek-ai/dsh-plugin-manager/tools', 'plugin-manager-tools'],
     ['@deepseek-ai/dsh-plugin-market/tools', 'plugin-market-tools'],
@@ -195,6 +352,7 @@ await test('the real registry mounts all scopes and enforces their inherited-too
     ['zcode-context', contextRow],
     ['zcode-tools', toolsRow],
     ['zcode-surface', surfaceRow],
+    ['zcode-observation-policy', observationRow],
     ['time-context', timeContext],
     ['skill-filesystem', skillFilesystem],
     ['tool-skill', toolSkill],
@@ -203,23 +361,23 @@ await test('the real registry mounts all scopes and enforces their inherited-too
     ['workflow-ptc', workflowPtc],
     ['tool-workflow', toolWorkflow],
     ['command-compact', commandCompact],
-    ['tool-executor-ptc', toolExecutorPtc],
+    ['tool-registry-ptc', toolRegistryPtc],
     ['tool-cordis', toolCordis],
     ['plugin-manager-tools', pluginManagerTools],
     ['plugin-market-tools', pluginMarketTools],
   ])
   for (const [name, module] of modules) loader.builtins[name] = module
+  await mountSessions(host)
+  await mount(host, SessionProjectionRegistry)
   await loader.create({ name: 'cordis:prompt', config: { includeHarnessIdentity: false } })
   await loader.create({ name: 'cordis:tools' })
   await loader.create({ name: 'cordis:executor' })
 
-  await mount(host, SessionProjectionRegistry)
   await mount(host, AgentRegistry)
-  await mount(host, SessionStore)
   await mount(host, LocalFileSystem, { cwd: root })
   await mount(host, WorkingDirectoryService, { defaultDirectory: root })
   await mount(host, LocalSubprocessRuntime)
-  await mount(host, LocalBashExecutor, { cwd: root, graceMs: 100 })
+  await mount(host, LocalShellExecutor, { cwd: root, graceMs: 100 })
   await mount(host, TokenMeter)
   await mount(host, SandboxPolicyService, { mode: 'danger-full-access', workspaceRoot: root })
   await mount(host, LocalSandboxProvider)
@@ -246,7 +404,8 @@ await test('the real registry mounts all scopes and enforces their inherited-too
   const presets = host.agentPresets
 
   const patchPath = fileURLToPath(new URL('../../cordis.patch.yml', import.meta.url))
-  const rows = applyEntryPatches([], loadOverlayPatches('zcode-test', patchPath))
+  const patched = applyEntryPatches([], loadOverlayPatches('zcode-test', patchPath))
+  const rows = Array.isArray(patched) ? patched : patched.data
   for (const row of rows.filter((candidate: HostValue) => String(candidate.id).startsWith('preset-zcode'))) {
     await loader.create({
       id: row.id,
@@ -270,12 +429,15 @@ await test('the real registry mounts all scopes and enforces their inherited-too
     expected.map(([id, name, order]) => [id, name, order, undefined]),
   )
 
-  for (const name of ['working_directory', 'web_search', 'mcp__demo__search', 'read', 'bash', 'skill']) {
+  const ptcRow = rows.find((row: HostValue) => row.id === 'preset-zcode-ptc')
+  const deniedPtcTools: string[] = ptcRow.config.plugins.find((row: HostValue) => row.id === 'surface').config.deny
+  assert.equal(deniedPtcTools.length, 8, 'preset-zcode-ptc declares all 8 denied overlapping host tools')
+  for (const name of ['working_directory', 'web_search', 'mcp__demo__search', 'skill', ...deniedPtcTools]) {
     host.tools.register(hostTool(name))
   }
 
   async function createAgent(id: string) {
-    const session = host.sessions.create(id, { meta: { cwd: root } })
+    const session = await createSession(host, id, { meta: { cwd: root } })
     const agent: HostValue = { id: session.id, session, ctx: undefined, options: {} }
     await mount(host, {
       name: `fixture-${id}`,
@@ -292,21 +454,23 @@ await test('the real registry mounts all scopes and enforces their inherited-too
   }
 
   async function visible(agent: HostValue): Promise<string[]> {
-    const toolSet = await host.tools.resolve({
+    const prompt = await host.systemPrompt.assemble({
+      scope: scopeOf(agent.ctx),
       agent,
-      modelSelection: {},
-      signal: new AbortController().signal,
     })
-    try {
-      const prompt = await host.systemPrompt.assemble({
-        scope: scopeOf(agent.ctx),
-        agent,
-        toolSet,
-      })
-      return prompt.tools.map((tool: HostValue) => tool.name).sort()
-    } finally {
-      toolSet.dispose()
-    }
+    return prompt.tools.map((tool: HostValue) => tool.name).sort()
+  }
+
+  async function call(agent: HostValue, name: string, args: Record<string, unknown>) {
+    const definition = host.tools.get(name, scopeOf(agent.ctx))
+    assert.ok(definition, `${name} is registered in the selected preset scope`)
+    return await definition.execute(args, {
+      callId: `preset-${agent.id}-${name}`,
+      name,
+      arguments: args,
+      signal: new AbortController().signal,
+      agent,
+    })
   }
 
   const strict = await createAgent('zcode-strict-agent')
@@ -335,8 +499,43 @@ await test('the real registry mounts all scopes and enforces their inherited-too
   assert.equal(host.tools.get('read', scopeOf(extended.ctx)), undefined)
   assert.equal(host.tools.get('bash', scopeOf(extended.ctx)), undefined)
 
+  const editTarget = join(root, 'zcode-edit.txt')
+  await writeFile(editTarget, 'alpha\nbeta\n')
+  await call(extended, 'Read', { file_path: editTarget })
+  await call(extended, 'Edit', { file_path: editTarget, old_string: 'beta', new_string: 'BETA' })
+  assert.equal(await readFile(editTarget, 'utf8'), 'alpha\nBETA\n')
+
+  const writeTarget = join(root, 'zcode-write.txt')
+  await writeFile(writeTarget, 'old\n')
+  await call(extended, 'Read', { file_path: writeTarget })
+  await call(extended, 'Write', { file_path: writeTarget, content: 'new\n' })
+  assert.equal(await readFile(writeTarget, 'utf8'), 'new\n')
+
+  const plain = await createAgent('plain-agent')
+  const rootTarget = await host.fs.resolve(writeTarget)
+  const rootFallback = { kind: 'root-fallback' }
+  const rootIntent = await plain.ctx.waterfall(
+    'fs/write-intent',
+    rootTarget,
+    { agent: plain },
+    () => rootFallback,
+  )
+  assert.equal(
+    rootIntent,
+    rootFallback,
+    'the preset-scoped policy does not change filesystem intent outside a ZCode composition',
+  )
+
+  const removeHarnessCtx = host.systemPrompt.context({ name: 'harness:source', order: 200, text: 'DSH checkout', interpolate: false })
+  const removeWebCtx = host.systemPrompt.context({ name: 'app:web-surface', order: 210, text: 'DSH web', interpolate: false })
+  t.after(() => { removeHarnessCtx(); removeWebCtx() })
+
   const creator = await createAgent('zcode-creator-agent')
   await presets.mount(creator.ctx, 'zcode-creator')
+  const creatorPrompt = await host.systemPrompt.assemble({ scope: scopeOf(creator.ctx), agent: creator })
+  const creatorContextNames = creatorPrompt.contexts.map((entry: HostValue) => entry.name)
+  assert.ok(creatorContextNames.includes('harness:source'), 'zcode-creator preserves harness:source')
+  assert.ok(creatorContextNames.includes('app:web-surface'), 'zcode-creator preserves app:web-surface')
   assert.deepEqual(
     await visible(creator),
     [
@@ -351,30 +550,54 @@ await test('the real registry mounts all scopes and enforces their inherited-too
   const ptc = await createAgent('zcode-ptc-agent')
   await presets.mount(ptc.ctx, 'zcode-ptc')
   assert.deepEqual(await visible(ptc), ['run_code'], 'PTC exposes one direct program transport')
-  const ptcToolSet = await host.tools.resolve({
+  const ptcStep = ToolStep.capture(host.tools, ptc)
+  const ptcPrompt = await host.systemPrompt.assemble({
+    scope: scopeOf(ptc.ctx),
     agent: ptc,
-    modelSelection: {},
+    toolStep: ptcStep,
+  })
+  const ptcContextNames = ptcPrompt.contexts.map((entry: HostValue) => entry.name)
+  assert.ok(!ptcContextNames.includes('harness:source'), 'zcode-ptc suppresses harness:source')
+  assert.ok(!ptcContextNames.includes('app:web-surface'), 'zcode-ptc suppresses app:web-surface')
+  const ptcPromptText = renderPrompt(ptcPrompt)
+  const toolArgsMapMatch = /interface ToolArgsMap \{([\s\S]*?)\n\}/u.exec(ptcPromptText)
+  assert.ok(toolArgsMapMatch, 'PTC prompt must declare interface ToolArgsMap SDK bindings')
+  const toolArgsMapBody = toolArgsMapMatch[1]!
+  for (const allowedName of ZCODE_TOOLS) {
+    assert.match(
+      toolArgsMapBody,
+      new RegExp(`^\\s+${allowedName}:\\s*\\{`, 'mu'),
+      `PTC ToolArgsMap declares permitted ZCode tool ${allowedName}`,
+    )
+  }
+  for (const deniedName of deniedPtcTools) {
+    assert.doesNotMatch(
+      toolArgsMapBody,
+      new RegExp(`^\\s+${deniedName}:\\s*`, 'mu'),
+      `PTC ToolArgsMap omits denied host tool ${deniedName}`,
+    )
+  }
+  const result = await host.tools.execute({
+    calls: [{
+      type: 'tool-call',
+      id: 'ptc-read-proof',
+      name: 'run_code',
+      arguments: JSON.stringify({
+        description: 'Read fixture through ZCode tool and verify every denied host tool is absent at runtime',
+        code: `const result = await tools.Read({ file_path: ${JSON.stringify(readable)} });\nconst deniedNames = ${JSON.stringify(deniedPtcTools)};\nconst presentDenied = deniedNames.filter((name) => typeof tools[name] !== 'undefined');\nconsole.log(JSON.stringify({ text: result.content, presentDenied }));`,
+      }),
+    }],
+    agent: ptc,
+    toolStep: ptcStep,
     signal: new AbortController().signal,
   })
-  try {
-    const result = await host.tools.execute({
-      calls: [{
-        type: 'tool-call',
-        id: 'ptc-read-proof',
-        name: 'run_code',
-        arguments: JSON.stringify({
-          description: 'Read fixture through ZCode tool',
-          code: `const result = await tools.Read({ file_path: ${JSON.stringify(readable)} });\nreturn result.content;`,
-        }),
-      }],
-      agent: ptc,
-      toolSet: ptcToolSet,
-      signal: new AbortController().signal,
-    })
-    assert.match(JSON.stringify(result), /visible through nested ZCode Read/u)
-  } finally {
-    ptcToolSet.dispose()
-  }
+  const ptcOutputText = result.results[0].result.content
+    .filter((block: HostValue) => block.type === 'text')
+    .map((block: HostValue) => block.text)
+    .join('')
+  const ptcPayload = JSON.parse(ptcOutputText)
+  assert.match(ptcPayload.text, /visible through nested ZCode Read/u)
+  assert.deepEqual(ptcPayload.presentDenied, [], 'every denied overlapping host tool must be absent from PTC runtime tools')
 
   await settingsFiber.update({ searchMode: 'tools', surfaceAllow: 'web_search' })
   host.emit('settings/document-updated', '@spectershell/dsh-harness-zcode', 1)
@@ -387,4 +610,34 @@ await test('the real registry mounts all scopes and enforces their inherited-too
   host.tools.register(hostTool('late_non_overlap'))
   assert.ok((await visible(extended)).includes('late_non_overlap'), 'extended scopes accept late non-overlapping tools')
   assert.ok(!(await visible(strict)).includes('late_non_overlap'), 'strict scopes mask late inherited tools')
+
+  // Mount a real customized ZCode creator entry (updated description/order, full composition
+  // preserved) via applyEntryPatches into the live AgentPreset registry and verify its visible tools & prompt!
+  const baseCreatorRow = rows.find((row: HostValue) => row.id === 'preset-zcode-creator')
+  const patchedCustom = applyEntryPatches(rows, [
+    {
+      id: 'preset-zcode-creator',
+      config: { ...baseCreatorRow.config, id: 'zcode-creator-custom', description: 'Customized Live Creator', order: 99 },
+    },
+  ])
+  const patchedCustomRows = Array.isArray(patchedCustom) ? patchedCustom : patchedCustom.data
+  const customCreatorRow = patchedCustomRows.find((row: HostValue) => row.id === 'preset-zcode-creator')
+  await loader.create({
+    id: 'preset-zcode-creator-custom',
+    name: 'cordis:agent-preset',
+    config: { ...customCreatorRow.config, plugins: builtinRows(customCreatorRow.config.plugins, bindings) },
+  })
+  await loader.await()
+  const customCreatorEntry = (await presets.list()).find((entry: HostValue) => entry.id === 'zcode-creator-custom')
+  assert.equal(customCreatorEntry?.description, 'Customized Live Creator')
+  assert.equal(customCreatorEntry?.order, 99)
+  const customCreatorAgent = await createAgent('zcode-creator-custom-agent')
+  await presets.mount(customCreatorAgent.ctx, 'zcode-creator-custom')
+  assert.deepEqual(
+    await visible(customCreatorAgent),
+    [...ZCODE_TOOLS, ...SEARCH_TOOLS, ...SKILL_TOOLS, ...DELEGATION_TOOLS, ...INSPECT_TOOLS, 'web_search'].sort(),
+    'mounted customized creator retains exact expected visible tool set',
+  )
+  const customCreatorPrompt = await host.systemPrompt.assemble({ scope: scopeOf(customCreatorAgent.ctx), agent: customCreatorAgent })
+  assert.ok(customCreatorPrompt.contexts.some((c: HostValue) => c.name === 'harness:source'), 'mounted customized creator preserves harness:source')
 })

@@ -12,14 +12,16 @@
  */
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { native, mount } from '../fixtures/native-host.ts'
+import { native, mount, mountSessions } from '../fixtures/native-host.ts'
 import type { HostValue } from '../fixtures/native-host.ts'
 import { parseToolNames } from '../../src/config.ts'
 import * as surface from '../../src/surface.ts'
 
 const { Context } = await native('cordis')
+const { SessionProjectionRegistry } = await native('dsh-session-projection')
 const { SystemPrompt } = await native('dsh-system-prompt')
 const { ToolsService } = await native('dsh-tools')
+const nativeRegistry = await native('dsh-tool-registry-native')
 const { createScope, scopeOf, bindScopeParent, scopeParentOf } = await native('dsh-scope')
 
 /** A direct registry definition that returns its own value and renders it. */
@@ -42,8 +44,11 @@ const HOST_TOOLS = ['bash', 'edit', 'glob', 'grep', 'read', 'web_search', 'write
 async function compose(t: HostValue) {
   const host = new Context()
   t.after(() => host.fiber.dispose())
+  await mountSessions(host)
+  await mount(host, SessionProjectionRegistry)
   await mount(host, SystemPrompt)
   await mount(host, ToolsService)
+  await mount(host, nativeRegistry.default ?? nativeRegistry)
   for (const name of HOST_TOOLS) host.tools.register(definition(name))
   let allowText = ''
   await mount(host, {
@@ -55,7 +60,7 @@ async function compose(t: HostValue) {
   return {
     host,
     setAllow: (text: string) => { allowText = text },
-    names: (scope?: object) => host.tools.schemas(scope).map((tool: HostValue) => tool.name).sort(),
+    names: (scope?: object) => host.tools.getAll(scope).map((tool: HostValue) => tool.name).sort(),
   }
 }
 
@@ -127,7 +132,7 @@ await test('a preset switch re-links the same Agent scope and the mask follows i
   const zcodeSurface = await mount(zcode.ctx, surface, { allow: ['read'] })
 
   const plainKey = {}
-  const plain = await scope(host, plainKey, scoped => { scoped.tools.register(definition('plain_tool')) })
+  await scope(host, plainKey, scoped => { scoped.tools.register(definition('plain_tool')) })
 
   const agentKey = {}
   const agent = await scope(host, agentKey)
@@ -146,4 +151,59 @@ await test('a preset switch re-links the same Agent scope and the mask follows i
   await zcode.dispose()
   assert.deepEqual(names(undefined), HOST_TOOLS, 'preset disposal leaves the deployment tools in place')
   assert.deepEqual(names(agentKey), [...HOST_TOOLS, 'plain_tool'].sort(), 'the Agent scope keeps inheriting from its current parent')
+})
+
+await test('surface preserves previous restriction on restrict() error and warns on run_code in deny', () => {
+  let activeDeny: readonly string[] | undefined
+  let disposedCount = 0
+  let failNext = false
+  const warnings: string[] = []
+  let onChange: (() => void) | undefined
+  const known = new Set(['read', 'write'])
+  surface.apply({
+    logger: { warn(msg: string) { warnings.push(msg) } },
+    get() { return undefined },
+    on(event: string, listener: () => void) {
+      if (event === 'tools/change') onChange = listener
+    },
+    tools: {
+      names: () => ({ restrictable: known, known }),
+      restrict({ deny }: { deny: readonly string[] }) {
+        if (failNext) throw new Error('restrict failure')
+        activeDeny = deny
+        return () => { disposedCount += 1 }
+      },
+    },
+  }, {})
+  assert.deepEqual(activeDeny, ['read', 'write'])
+  known.add('bash')
+  failNext = true
+  assert.throws(() => onChange?.(), /restrict failure/)
+  assert.equal(disposedCount, 0)
+  assert.deepEqual(activeDeny, ['read', 'write'])
+
+  failNext = false
+  onChange?.()
+  assert.equal(disposedCount, 1)
+  assert.deepEqual(activeDeny, ['bash', 'read', 'write'])
+
+  let denyOnlyResult: readonly string[] | undefined
+  let changeHooked = false
+  surface.apply({
+    logger: { warn(msg: string) { warnings.push(msg) } },
+    get() { return undefined },
+    on(event: string) {
+      if (event === 'tools/change') changeHooked = true
+    },
+    tools: {
+      names: () => ({ restrictable: new Set(), known: new Set() }),
+      restrict({ deny }: { deny: readonly string[] }) {
+        denyOnlyResult = deny
+        return () => {}
+      },
+    },
+  }, { deny: ['read', 'run_code'] })
+  assert.deepEqual(denyOnlyResult, ['read'])
+  assert.equal(changeHooked, false)
+  assert.ok(warnings.some(msg => msg.includes('run_code')))
 })

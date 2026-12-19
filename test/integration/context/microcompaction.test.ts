@@ -9,7 +9,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import type { TestContext } from 'node:test'
-import { native, mount, temporary } from '../../fixtures/native-host.ts'
+import { native, mount, mountSessions, createSession, temporary } from '../../fixtures/native-host.ts'
 import type { HostValue } from '../../fixtures/native-host.ts'
 import { createFakeModel } from '../../fixtures/fake-model.ts'
 import * as context from '../../../src/context/index.ts'
@@ -20,7 +20,6 @@ import {
 } from '../../../src/context/microcompaction.ts'
 
 const { Context } = await native('cordis')
-const { SessionStore } = await native('dsh-session')
 const {
   LlmRuntime,
   ToolCallId,
@@ -50,8 +49,8 @@ const ENABLED = {
 async function setup(t: TestContext, settings?: HostValue, results = 8) {
   const host = new Context() as HostValue
   t.after(() => host.fiber.dispose())
+  await mountSessions(host)
   await mount(host, SessionProjectionRegistry)
-  await mount(host, SessionStore)
   await mount(host, LlmRuntime)
   await mount(host, TokenMeter)
   await mount(host, SystemPrompt)
@@ -64,7 +63,7 @@ async function setup(t: TestContext, settings?: HostValue, results = 8) {
   if (settings) host.provide('zcodeSettings', { context: () => settings })
 
   const workspace = await temporary(t)
-  const session = host.sessions.create(undefined, { meta: { cwd: workspace } })
+  const session = await createSession(host, undefined, { meta: { cwd: workspace } })
   session.append('request/header', {
     header: { config: { provider: 'fake', model: 'fake' } },
     reason: 'initial',
@@ -84,8 +83,9 @@ async function setup(t: TestContext, settings?: HostValue, results = 8) {
         message: JSON.parse(
           JSON.stringify(
             createToolResultMessage({
-              toolCallId: ToolCallId(`call-${String(index)}`),
+              callId: ToolCallId(`call-${String(index)}`),
               content: [{ type: 'text', text: `result ${String(index)} ${'x'.repeat(400)}` }],
+              isError: false,
             }),
           ),
         ) as never,
@@ -108,16 +108,20 @@ function serviceOf(host: HostValue): HostValue {
 }
 
 /** Drain one model request so the projection listener runs. */
-async function streamOnce(host: HostValue, session: HostValue) {
+async function streamOnce(
+  host: HostValue,
+  session: HostValue,
+  options: { purpose?: string; messages?: unknown[]; signal?: AbortSignal } = {},
+) {
   const chunks: unknown[] = []
   for await (const chunk of host.llm.stream({
     provider: 'fake',
     model: 'fake',
-    messages: session.deriveMessages(),
+    messages: options.messages ?? session.deriveMessages(),
     sessionId: session.id,
     maxTokens: 16,
-    signal: new AbortController().signal,
-    purpose: 'microcompaction-proof',
+    signal: options.signal ?? new AbortController().signal,
+    ...(options.purpose !== undefined ? { purpose: options.purpose } : {}),
   })) {
     chunks.push(chunk)
   }

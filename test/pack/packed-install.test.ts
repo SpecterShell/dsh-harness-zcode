@@ -11,16 +11,57 @@
  * it compiles the package first.
  */
 import assert from 'node:assert/strict'
-import { execFile } from 'node:child_process'
-import { cp, readdir, readFile, symlink } from 'node:fs/promises'
-import { existsSync } from 'node:fs'
-import { dirname, join, relative } from 'node:path'
+import { execFile, execFileSync } from 'node:child_process'
+import { cp, mkdir, readdir, readFile, symlink } from 'node:fs/promises'
+import { existsSync, readFileSync } from 'node:fs'
+import { dirname, join, relative, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { promisify } from 'node:util'
 import test from 'node:test'
 import { native, temporary } from '../fixtures/native-host.ts'
 
 const run = promisify(execFile)
+
+/**
+ * Resolve pnpm without `shell: true` (avoids Node 24 DEP0190 and whitespace
+ * argument splitting on Windows). Prefers `npm_execpath` JS entrypoint or a
+ * native `pnpm.exe` binary.
+ */
+function resolvePnpmInvocation(args: string[]): { command: string; args: string[] } {
+  const execPath = process.env.npm_execpath
+  if (execPath && existsSync(execPath) && /pnpm/iu.test(execPath)) {
+    if (/\.(?:c|m)?js$/iu.test(execPath)) {
+      return { command: process.execPath, args: [execPath, ...args] }
+    }
+    if (!execPath.toLowerCase().endsWith('.cmd') && !execPath.toLowerCase().endsWith('.bat')) {
+      return { command: execPath, args }
+    }
+  }
+  if (process.platform === 'win32') {
+    const found = execFileSync('where.exe', ['pnpm'], { encoding: 'utf8' })
+      .split(/\r?\n/u)
+      .map(line => line.trim())
+      .filter(Boolean)
+    const nativeExe = found.find(candidate => candidate.toLowerCase().endsWith('.exe'))
+    if (nativeExe) return { command: nativeExe, args }
+    for (const candidate of found) {
+      if (!/\.(?:cmd|bat)$/iu.test(candidate)) continue
+      try {
+        const shim = readFileSync(candidate, 'utf8')
+        const match = /"%~dp0\\([^"\r\n]+?\.c?js)"/iu.exec(shim)
+          ?? /%~dp0\\([^\s"\r\n]+?\.c?js)/iu.exec(shim)
+        if (match?.[1]) {
+          const entry = resolve(dirname(candidate), match[1])
+          if (existsSync(entry)) return { command: process.execPath, args: [entry, ...args] }
+        }
+      } catch {
+        // Try next candidate.
+      }
+    }
+    throw new Error(`Could not locate a direct pnpm executable or JS entrypoint from PATH: ${found.join(', ')}`)
+  }
+  return { command: 'pnpm', args }
+}
 const repoRoot = dirname(dirname(dirname(fileURLToPath(import.meta.url))))
 const { applyEntryPatches } = await native('cordis-plugin-include')
 const { loadOverlayPatches } = await native('dsh-app-boot')
@@ -52,7 +93,11 @@ interface Manifest {
 /** Run a command in a directory and fail with its combined output. */
 async function exec(cwd: string, command: string, args: string[]): Promise<string> {
   try {
-    const { stdout, stderr } = await run(command, args, { cwd, encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 })
+    const { stdout, stderr } = await run(command, args, {
+      cwd,
+      encoding: 'utf8',
+      maxBuffer: 16 * 1024 * 1024,
+    })
     return stdout + stderr
   } catch (error) {
     const failure = error as { stdout?: string; stderr?: string; message: string }
@@ -69,20 +114,22 @@ await test('the packed artifact publishes every export and loads with its declar
     if (!existsSync(source)) continue
     await cp(source, join(work, input), { recursive: true })
   }
-  await symlink(join(repoRoot, 'node_modules'), join(work, 'node_modules'))
+  await symlink(join(repoRoot, 'node_modules'), join(work, 'node_modules'), process.platform === 'win32' ? 'junction' : 'dir')
 
-  await exec(work, 'pnpm', ['pack', '--pack-destination', out])
+  const pnpmPack = resolvePnpmInvocation(['pack', '--pack-destination', out])
+  await exec(work, pnpmPack.command, pnpmPack.args)
   const tarballs = (await readdir(out)).filter(name => name.endsWith('.tgz'))
   assert.equal(tarballs.length, 1, 'one tarball per pack')
   const installed = join(root, 'installed')
-  await exec(root, 'mkdir', ['-p', installed])
+  await mkdir(installed, { recursive: true })
   await exec(root, 'tar', ['-xzf', join(out, tarballs[0] as string), '-C', installed])
   const pkg = join(installed, 'package')
 
   const manifest = JSON.parse(await readFile(join(pkg, 'package.json'), 'utf8')) as Manifest
   assert.equal(manifest.name, '@spectershell/dsh-harness-zcode')
   const packedPatch = join(pkg, 'cordis.patch.yml')
-  const rows = applyEntryPatches([], loadOverlayPatches('zcode-packed', packedPatch))
+  const patched = applyEntryPatches([], loadOverlayPatches('zcode-packed', packedPatch))
+  const rows = Array.isArray(patched) ? patched : patched.data
   assert.equal(rows[0]?.id, '@spectershell/dsh-harness-zcode')
   assert.equal(rows[0]?.name, '@spectershell/dsh-harness-zcode')
   assert.deepEqual(
@@ -130,11 +177,15 @@ await test('the packed artifact publishes every export and loads with its declar
       assert.ok(declared.has(packageName), `lib/${file} imports undeclared package ${packageName}`)
     }
   }
-  const clientFile = libFiles.find(name => name.startsWith('client'))
-  if (clientFile !== undefined) {
-    const client = await readFile(join(pkg, 'lib', clientFile), 'utf8')
-    assert.match(client, /window\.__ModuleLoader__\.load/u, 'the client entry is a web-host bundle')
-  }
+  // tsc also emits browser helper modules under lib/client-*.js; the web host
+  // entry is exactly the tsdown bundle declared by the ./client export.
+  const clientFile = libFiles.find(name => name === 'client.js')
+  assert.equal(clientFile, 'client.js', 'the build emitted the web-host client bundle')
+  const declaredClient = manifest.exports['./client']
+  const declaredClientFile = typeof declaredClient === 'string' ? declaredClient : declaredClient?.default
+  assert.equal(declaredClientFile, './lib/client.js', 'the ./client export names the web-host bundle')
+  const client = await readFile(join(pkg, 'lib', clientFile), 'utf8')
+  assert.match(client, /window\.__ModuleLoader__\.load/u, 'the client entry is a web-host bundle')
 
   // Stand in for a profile: the extracted package next to the declared
   // dependencies and peers, which are the ones already installed here.
@@ -142,8 +193,8 @@ await test('the packed artifact publishes every export and loads with its declar
   for (const dependency of declared) {
     const source = join(repoRoot, 'node_modules', dependency)
     assert.ok(existsSync(source), `${dependency} must be installed in the worktree before packing`)
-    await exec(root, 'mkdir', ['-p', join(modules, dirname(dependency))])
-    await symlink(source, join(modules, dependency))
+    await mkdir(join(modules, dirname(dependency)), { recursive: true })
+    await symlink(source, join(modules, dependency), process.platform === 'win32' ? 'junction' : 'dir')
   }
   for (const [subpath, target] of Object.entries(manifest.exports)) {
     const file = typeof target === 'string' ? target : target.default
