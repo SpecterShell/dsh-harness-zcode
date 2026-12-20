@@ -91,7 +91,7 @@
     "provenance": true
   },
   "dependencies": {
-    "@deepseek-ai/schemastery": "~3.19.0",
+    "@deepseek-ai/schemastery": "~3.20.1",
     "diff": "^9.0.0",
     "marked": "16.4.2"
   },
