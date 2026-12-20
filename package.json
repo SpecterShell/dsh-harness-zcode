@@ -93,7 +93,7 @@
   "dependencies": {
     "@deepseek-ai/schemastery": "~3.19.0",
     "diff": "^9.0.0",
-    "marked": "16.4.2"
+    "marked": "18.4.2"
   },
   "peerDependencies": {
     "@deepseek-ai/cordis": "^4.1.0",
