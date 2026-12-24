@@ -7,7 +7,7 @@ import { readFileSync, realpathSync } from 'node:fs'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
 
 /** The host version these proofs are written against. */
-export const HOST_VERSION = '0.3.0-rc.2'
+export const HOST_VERSION = '0.3.0-rc.4'
 
 /**
  * Find the installed host manifest from `DSH_NATIVE_ANCHOR` or the `dsh` command.

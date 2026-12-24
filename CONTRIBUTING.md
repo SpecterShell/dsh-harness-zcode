@@ -4,10 +4,10 @@ Bug reports and pull requests are welcome. Open an issue first for larger change
 
 ## Setup
 
-Requires Node.js 24.9 or later, pnpm, and DeepSeek Harness 0.3.0-rc.2:
+Requires Node.js 24.9 or later, pnpm, and DeepSeek Harness 0.3.0-rc.4:
 
 ```sh
-npm install -g @deepseek-ai/dsh@0.3.0-rc.2
+npm install -g @deepseek-ai/dsh@0.3.0-rc.4
 pnpm install
 pnpm build
 ```

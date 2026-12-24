@@ -23,8 +23,15 @@ import {
 import type { HostValue } from '../fixtures/native-host.ts'
 import * as zcodeTools from '../../src/tools/index.ts'
 
-// Module-scope exact pinned host precondition: even filtered runs cannot bypass rc.2 identity.
-assert.equal(hostVersion, '0.3.0-rc.2', `Semantic compatibility proofs require pinned DSH 0.3.0-rc.2, found ${hostVersion}`)
+// Module-scope host precondition: verify installed host is DSH 0.3.x (and exact
+// pinned version when EXPECTED_DSH_VERSION is set, as in CI).
+function assertSupportedDshHost(version: string, expected = process.env.EXPECTED_DSH_VERSION): void {
+  assert.match(version, /^0\.3\.\d+(?:-[0-9A-Za-z.-]+)?$/, `Semantic compatibility proofs require DSH 0.3.x host, found ${version}`)
+  if (expected) {
+    assert.equal(version, expected, `Semantic compatibility proofs require pinned DSH ${expected}, found ${version}`)
+  }
+}
+assertSupportedDshHost(hostVersion)
 
 const { Context } = await native('cordis')
 const { ToolsService } = await native('dsh-tools')
@@ -689,12 +696,15 @@ await test('disk-backed JsonlSessionPersistence restores exact event sequence wi
   assert.equal(disposed[0].agent.session, restored)
 })
 
-await test('package.json engines.dsh and exact peerDependencies semver-admit installed DSH 0.3.0-rc.2', async () => {
+await test('package.json engines.dsh and exact peerDependencies semver-admit installed DSH 0.3.x host', async () => {
   const manifest = JSON.parse(await readFile(new URL('../../package.json', import.meta.url), 'utf8')) as {
     engines: { dsh: string }
     peerDependencies: Record<string, string>
   }
-  assert.equal(hostVersion, '0.3.0-rc.2', `Semantic compatibility proofs require pinned DSH 0.3.0-rc.2, found ${hostVersion}`)
+  assertSupportedDshHost(hostVersion)
+  assert.throws(() => assertSupportedDshHost('0.2.9'), /0\.3\.x/)
+  assert.throws(() => assertSupportedDshHost('0.4.0-alpha.1'), /0\.3\.x/)
+  assert.throws(() => assertSupportedDshHost('0.3.0-rc.1', '0.3.0-rc.4'), /0\.3\.0-rc\.4/)
   const semver = (await nativeDependency('semver')).default
 
   const expectedPeers = [
