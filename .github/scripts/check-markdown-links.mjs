@@ -19,9 +19,8 @@ const skip = new Set([
   'coverage',
   '.patchright-cli',
   'prompts',
-  'eval',
 ])
-const skipPaths = new Set([])
+const skipPathPatterns = [/^eval\/[^/]+\/tasks$/u]
 const linkPattern = /!?\[[^\]]*\]\(\s*(<[^>]+>|[^\s)]+)(?:\s+["'][^"']*["'])?\s*\)/g
 
 async function markdownFiles(directory) {
@@ -31,7 +30,7 @@ async function markdownFiles(directory) {
     const path = join(directory, entry.name)
     const relative = path.slice(root.length).replaceAll('\\', '/')
     if (entry.isDirectory()) {
-      if (skip.has(entry.name) || skipPaths.has(relative)) continue
+      if (skip.has(entry.name) || skipPathPatterns.some(pattern => pattern.test(relative))) continue
       files.push(...await markdownFiles(path))
     } else if (entry.isFile() && entry.name.toLowerCase().endsWith('.md')) {
       files.push(path)

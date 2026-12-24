@@ -926,13 +926,25 @@ async function captureInitialGitStatus(
   const session = (agent as { session?: unknown })?.session;
   if (!policyService || !session) return empty;
   const deadline = Date.now() + GIT_STATUS_TIMEOUT_MS;
+  const deadlineCtrl = new AbortController();
+  const abortOnDeadline = (): void => {
+    if (!deadlineCtrl.signal.aborted) {
+      deadlineCtrl.abort(new DOMException("The operation was aborted due to timeout", "TimeoutError"));
+    }
+  };
+  const deadlineTimer = setTimeout(abortOnDeadline, GIT_STATUS_TIMEOUT_MS);
+  deadlineTimer.unref?.();
+  const budgetSignal = AbortSignal.any([signal, deadlineCtrl.signal]);
   const remainingSignal = (): { remainingMs: number; stepSignal: AbortSignal } | undefined => {
     signal.throwIfAborted();
     const remainingMs = deadline - Date.now();
-    if (remainingMs <= 0) return undefined;
+    if (remainingMs <= 0) {
+      abortOnDeadline();
+      return undefined;
+    }
     return {
       remainingMs,
-      stepSignal: AbortSignal.any([signal, AbortSignal.timeout(remainingMs)]),
+      stepSignal: budgetSignal,
     };
   };
   const awaitWithinDeadline = async <T>(
@@ -942,15 +954,18 @@ async function captureInitialGitStatus(
     signal.throwIfAborted();
     const remainingMs = deadline - Date.now();
     if (remainingMs <= 0 || stepSignal.aborted) {
+      abortOnDeadline();
       signal.throwIfAborted();
       return { timedOut: true };
     }
-    let timer: ReturnType<typeof setTimeout> | undefined;
     let onAbort: (() => void) | undefined;
     const guard = new Promise<{ timedOut: true }>((resolveGuard) => {
       onAbort = () => resolveGuard({ timedOut: true });
+      if (stepSignal.aborted) {
+        resolveGuard({ timedOut: true });
+        return;
+      }
       stepSignal.addEventListener("abort", onAbort, { once: true });
-      timer = setTimeout(() => resolveGuard({ timedOut: true }), remainingMs);
     });
     let op: Promise<T>;
     try {
@@ -972,7 +987,6 @@ async function captureInitialGitStatus(
       }
       return raced;
     } finally {
-      if (timer !== undefined) clearTimeout(timer);
       if (onAbort !== undefined) stepSignal.removeEventListener("abort", onAbort);
     }
   };
@@ -1121,6 +1135,8 @@ async function captureInitialGitStatus(
   } catch {
     signal.throwIfAborted();
     return empty;
+  } finally {
+    clearTimeout(deadlineTimer);
   }
 }
 
