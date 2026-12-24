@@ -18,10 +18,16 @@ updates:
           - minor
           - patch
     # DSH pins its own @deepseek-ai/* versions; major bumps are not ours to take.
+    # marked is pinned at 16.4.2 for verbatim upstream ZCode memory-lexer parity.
     ignore:
       - dependency-name: '@deepseek-ai/*'
         update-types:
           - version-update:semver-major
+      - dependency-name: 'marked'
+        update-types:
+          - version-update:semver-major
+          - version-update:semver-minor
+          - version-update:semver-patch
 
   - package-ecosystem: github-actions
     directory: /

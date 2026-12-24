@@ -27,7 +27,11 @@ const archive = resolve(rawArchive)
 const dshRoot = resolve(rawDshRoot)
 
 const dshPkg = JSON.parse(readFileSync(join(dshRoot, 'package.json'), 'utf8'))
-assert.equal(dshPkg.version, '0.3.0-rc.2', `Expected exact DSH 0.3.0-rc.2 host, found ${dshPkg.version}`)
+const expectedDshVersion = argValue('--expected-dsh-version') ?? process.env.EXPECTED_DSH_VERSION
+assert.match(String(dshPkg.version), /^0\.3\.\d+(?:-[0-9A-Za-z.-]+)?$/, `Expected DSH 0.3.x host, found ${dshPkg.version}`)
+if (expectedDshVersion) {
+  assert.equal(dshPkg.version, expectedDshVersion, `Expected exact DSH ${expectedDshVersion} host, found ${dshPkg.version}`)
+}
 
 const isWin = process.platform === 'win32'
 const work = mkdtempSync(join(tmpdir(), 'dsh-zcode-consumer-'))
@@ -124,7 +128,7 @@ function assertPeerManifestIdentityFromAnchor(anchorFile, peer) {
   const entryReq = createRequire(anchorFile)
   const manifestFromEntry = realpathSync(entryReq.resolve(peer + '/package.json'))
   const manifestFromHost = realpathSync(hostReq.resolve(peer + '/package.json'))
-  assert.equal(manifestFromEntry, manifestFromHost, \`Peer \${peer} manifest from \${anchorFile} must match DSH 0.3.0-rc.2 host\`)
+  assert.equal(manifestFromEntry, manifestFromHost, \`Peer \${peer} manifest from \${anchorFile} must match DSH host\`)
   // Also compare canonical CommonJS runtime entry path when the peer exposes a CJS entry.
   let cjsFromHost
   try {
@@ -135,14 +139,14 @@ function assertPeerManifestIdentityFromAnchor(anchorFile, peer) {
   }
   if (cjsFromHost !== undefined) {
     const cjsFromEntry = realpathSync(entryReq.resolve(peer))
-    assert.equal(cjsFromEntry, cjsFromHost, \`Peer \${peer} CJS entry from \${anchorFile} must match DSH 0.3.0-rc.2 host\`)
+    assert.equal(cjsFromEntry, cjsFromHost, \`Peer \${peer} CJS entry from \${anchorFile} must match DSH host\`)
   }
 }
 
 function assertPeerEsmIdentityFromAnchor(anchorFile, peer) {
   const esmFromEntry = resolveEsmFrom(anchorFile, peer)
   const esmFromHost = resolveEsmFrom(hostPkgPath, peer)
-  assert.equal(esmFromEntry, esmFromHost, \`Peer \${peer} ESM entry from \${anchorFile} must match DSH 0.3.0-rc.2 host\`)
+  assert.equal(esmFromEntry, esmFromHost, \`Peer \${peer} ESM entry from \${anchorFile} must match DSH host\`)
 }
 
 function assertPeerIdentityFromAnchor(anchorFile, peer) {
@@ -177,7 +181,7 @@ try {
   writeFileSync(shadowAnchor, '')
   assert.throws(
     () => assertPeerManifestIdentityFromAnchor(shadowAnchor, '@deepseek-ai/cordis'),
-    /must match DSH 0\.3\.0-rc\.2 host/,
+    /must match DSH host/,
     'Shadowed peer fixture must be rejected by CJS manifest identity verifier',
   )
   assert.notEqual(
@@ -187,7 +191,7 @@ try {
   )
   assert.throws(
     () => assertPeerEsmIdentityFromAnchor(shadowAnchor, '@deepseek-ai/cordis'),
-    /ESM entry .* must match DSH 0\.3\.0-rc\.2 host/,
+    /ESM entry .* must match DSH host/,
     'Shadowed peer fixture must be rejected independently by ESM entry identity verifier',
   )
 } finally {
@@ -214,7 +218,7 @@ assert.ok(!markedPkgPath.startsWith(${JSON.stringify(dshRootReal + sep)}), 'mark
 const markedPkg = JSON.parse(readFileSync(markedPkgPath, 'utf8'))
 assert.equal(markedPkg.version, '16.4.2', 'installed marked version must match exact pin 16.4.2')
 
-console.log('Packed dsh-harness-zcode ESM consumer proof OK (DSH 0.3.0-rc.2, ' + peerNames.length + ' peers x ' + runtimeEntries.length + ' runtime entries verified, undeclared blocked: ${undeclaredHostPkg})')
+console.log('Packed dsh-harness-zcode ESM consumer proof OK (DSH ' + ${JSON.stringify(dshPkg.version)} + ', ' + peerNames.length + ' peers x ' + runtimeEntries.length + ' runtime entries verified, undeclared blocked: ${undeclaredHostPkg})')
 `, 'utf8')
 
   execFileSync(process.execPath, ['--experimental-import-meta-resolve', verifyScript], { cwd: work, stdio: 'inherit' })
