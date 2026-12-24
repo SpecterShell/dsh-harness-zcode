@@ -221,3 +221,4 @@ jobs:
           persist-credentials: false
           ref: ${{ inputs.source-tag || github.sha }}
       - run: node .github/scripts/check-markdown-links.mjs
+      - run: node scripts/check-doc-sync.mjs
