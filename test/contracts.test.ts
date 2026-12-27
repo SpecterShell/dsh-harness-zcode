@@ -27,13 +27,13 @@ function placeholders(text: string): string[] {
   return [...new Set([...text.matchAll(/\{([a-zA-Z0-9_]+)\}/g)].map(m => m[1] as string))].sort()
 }
 
-await test('package manifest declares DSH 0.3.x prerelease engines.dsh and omits legacy dsh.engines', async () => {
+await test('package manifest declares DSH 0.3.x / 0.4.x engines.dsh and omits legacy dsh.engines', async () => {
   const manifest = JSON.parse(await readFile(new URL('package.json', root), 'utf8')) as {
     engines?: { dsh?: string }
     dsh?: { engines?: unknown }
   }
   assert.equal(manifest.dsh?.engines, undefined, 'legacy dsh.engines must not be declared')
-  assert.equal(manifest.engines?.dsh, '>=0.3.0-rc.1 <0.4.0-0')
+  assert.equal(manifest.engines?.dsh, '>=0.3.0-rc.1 <0.4.0-0 || >=0.4.0-alpha.3 <0.5.0-0')
 })
 
 await test('locale/en.json and locale/zh.json maintain recursive key, type, and placeholder parity', async () => {

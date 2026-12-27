@@ -17,7 +17,7 @@ import { pathToFileURL } from 'node:url'
 import type { TestContext } from 'node:test'
 import { installedHostAnchor } from './native-anchor.ts'
 
-export { HOST_VERSION } from './native-anchor.ts'
+export { SUPPORTED_HOST_RANGE } from './native-anchor.ts'
 
 /** A host-owned value (context, session, service, tool). */
 export type HostValue = any
@@ -58,7 +58,7 @@ export async function nativeDependency(name: string): Promise<NativeModule> {
   return import(pathToFileURL(require.resolve(name)).href)
 }
 
-/** Mount DSH 0.3.x SessionStore and in-memory PersistedSessionDataService. */
+/** Mount DSH 0.3.x / 0.4.x SessionStore and in-memory PersistedSessionDataService. */
 export async function mountSessions(ctx: MountableContext): Promise<void> {
   const { SessionStore } = await native('dsh-session-store')
   const { PersistedSessionDataService } = await native('dsh-session-data-persisted')
@@ -66,7 +66,7 @@ export async function mountSessions(ctx: MountableContext): Promise<void> {
   await mount(ctx, PersistedSessionDataService)
 }
 
-/** Create, enter, and announce a live Session in DSH 0.3.x. */
+/** Create, enter, and announce a live Session in DSH 0.3.x / 0.4.x. */
 export async function createSession(
   ctx: HostValue,
   id: string = randomUUID(),
@@ -78,6 +78,25 @@ export async function createSession(
   ctx.sessions.enter(session)
   ctx.sessions.announce(session)
   return session
+}
+
+/** Register a synthetic Agent with DSH 0.3.x (`register`) or 0.4.x (`enter` + `announce`). */
+export async function registerAgent(
+  ctx: HostValue,
+  agent: HostValue,
+  source: 'startup' | 'resume' | 'clear' | 'compact' = 'startup',
+): Promise<() => void> {
+  if (typeof ctx.agents.register === 'function') {
+    return await ctx.agents.register(agent)
+  }
+  const remove = ctx.agents.enter(agent)
+  try {
+    await ctx.agents.announce(agent, source)
+  } catch (error) {
+    remove()
+    throw error
+  }
+  return remove
 }
 
 /** Return the platform-native local shell executor plugin (pwsh on Windows, bash on POSIX). */

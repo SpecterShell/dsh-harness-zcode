@@ -20,13 +20,18 @@ permissions:
 
 env:
   NODE_VERSION: '24'
-  DSH_VERSION: '0.3.0-rc.4'
 
 jobs:
   check:
-    name: Check
+    name: Check (DSH ${{ matrix.dsh }})
     runs-on: ubuntu-latest
     timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        dsh: ['0.3.0-rc.5', '0.4.0-alpha.3', '0.4.0-rc.1']
+    env:
+      DSH_VERSION: ${{ matrix.dsh }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -104,18 +109,18 @@ jobs:
           const manifest = JSON.parse(execFileSync('tar', ['-xOf', archive, 'package/package.json'], { encoding: 'utf8' }))
           assert.equal(manifest.name, '@spectershell/dsh-harness-zcode')
           assert.equal(manifest.repository.url, 'git+https://github.com/SpecterShell/dsh-harness-zcode.git')
-          assert.equal(manifest.engines.dsh, '>=0.3.0-rc.1 <0.4.0-0')
+          assert.equal(manifest.engines.dsh, '>=0.3.0-rc.1 <0.4.0-0 || >=0.4.0-alpha.3 <0.5.0-0')
           const expectedPeers = {
-            '@deepseek-ai/cordis': '^4.1.0',
-            '@deepseek-ai/dsh-agent': '>=0.3.0-rc.1 <0.4.0-0',
-            '@deepseek-ai/dsh-fs': '>=0.3.0-rc.1 <0.4.0-0',
-            '@deepseek-ai/dsh-fs-observation-policy': '>=0.3.0-rc.1 <0.4.0-0',
-            '@deepseek-ai/dsh-scope': '>=0.3.0-rc.1 <0.4.0-0',
-            '@deepseek-ai/dsh-session': '>=0.3.0-rc.1 <0.4.0-0',
-            '@deepseek-ai/dsh-session-store': '>=0.3.0-rc.1 <0.4.0-0',
-            '@deepseek-ai/dsh-subprocess': '>=0.3.0-rc.1 <0.4.0-0',
-            '@deepseek-ai/dsh-tools': '>=0.3.0-rc.1 <0.4.0-0',
-            '@deepseek-ai/dsh-working-directory': '>=0.3.0-rc.1 <0.4.0-0',
+            '@deepseek-ai/cordis': '^4.1.0 || >=4.2.2-alpha.1 <5.0.0-0',
+            '@deepseek-ai/dsh-agent': '>=0.3.0-rc.1 <0.4.0-0 || >=0.4.0-alpha.3 <0.5.0-0',
+            '@deepseek-ai/dsh-fs': '>=0.3.0-rc.1 <0.4.0-0 || >=0.4.0-alpha.3 <0.5.0-0',
+            '@deepseek-ai/dsh-fs-observation-policy': '>=0.3.0-rc.1 <0.4.0-0 || >=0.4.0-alpha.3 <0.5.0-0',
+            '@deepseek-ai/dsh-scope': '>=0.3.0-rc.1 <0.4.0-0 || >=0.4.0-alpha.3 <0.5.0-0',
+            '@deepseek-ai/dsh-session': '>=0.3.0-rc.1 <0.4.0-0 || >=0.4.0-alpha.3 <0.5.0-0',
+            '@deepseek-ai/dsh-session-store': '>=0.3.0-rc.1 <0.4.0-0 || >=0.4.0-alpha.3 <0.5.0-0',
+            '@deepseek-ai/dsh-subprocess': '>=0.3.0-rc.1 <0.4.0-0 || >=0.4.0-alpha.3 <0.5.0-0',
+            '@deepseek-ai/dsh-tools': '>=0.3.0-rc.1 <0.4.0-0 || >=0.4.0-alpha.3 <0.5.0-0',
+            '@deepseek-ai/dsh-working-directory': '>=0.3.0-rc.1 <0.4.0-0 || >=0.4.0-alpha.3 <0.5.0-0',
           }
           assert.deepEqual(manifest.peerDependencies, expectedPeers, 'packed manifest peerDependencies must match exact expected map')
           assert.equal(manifest.dependencies?.marked, '16.4.2', 'packed manifest must pin marked@16.4.2 for upstream memory lexer parity')
@@ -134,7 +139,7 @@ jobs:
           INPUT_SOURCE_TAG: ${{ inputs.source-tag }}
           SOURCE_TAG: ${{ inputs.source-tag || github.ref_name }}
       - name: Upload the package artifact
-        if: ${{ inputs.upload-artifact }}
+        if: ${{ inputs.upload-artifact && matrix.dsh == '0.3.0-rc.5' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: "dsh-harness-zcode-${{ github.sha }}"
@@ -143,9 +148,15 @@ jobs:
           retention-days: 14
 
   test-windows:
-    name: Test on Windows
+    name: Test on Windows (DSH ${{ matrix.dsh }})
     runs-on: windows-latest
     timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        dsh: ['0.3.0-rc.5', '0.4.0-alpha.3', '0.4.0-rc.1']
+    env:
+      DSH_VERSION: ${{ matrix.dsh }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

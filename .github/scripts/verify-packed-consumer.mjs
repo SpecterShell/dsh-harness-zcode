@@ -4,15 +4,15 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
-  readdirSync,
   readFileSync,
   realpathSync,
   rmSync,
   symlinkSync,
   writeFileSync,
 } from 'node:fs'
+import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
-import { join, resolve, sep } from 'node:path'
+import { dirname, join, resolve, sep } from 'node:path'
 
 function argValue(flag) {
   const idx = process.argv.indexOf(flag)
@@ -25,10 +25,19 @@ assert.ok(rawArchive && existsSync(rawArchive), `Missing --archive tarball: ${ra
 assert.ok(rawDshRoot && existsSync(join(rawDshRoot, 'package.json')), `Missing --dsh-root DSH package: ${rawDshRoot}`)
 const archive = resolve(rawArchive)
 const dshRoot = resolve(rawDshRoot)
+const dshPkgPathReal = realpathSync(join(dshRoot, 'package.json'))
+const dshRootReal = dirname(dshPkgPathReal)
+const hostReq = createRequire(dshPkgPathReal)
+const semver = hostReq('semver')
 
-const dshPkg = JSON.parse(readFileSync(join(dshRoot, 'package.json'), 'utf8'))
+const dshPkg = JSON.parse(readFileSync(dshPkgPathReal, 'utf8'))
 const expectedDshVersion = argValue('--expected-dsh-version') ?? process.env.EXPECTED_DSH_VERSION
-assert.match(String(dshPkg.version), /^0\.3\.\d+(?:-[0-9A-Za-z.-]+)?$/, `Expected DSH 0.3.x host, found ${dshPkg.version}`)
+const supportedHostRange = '>=0.3.0-rc.1 <0.4.0-0 || >=0.4.0-alpha.3 <0.5.0-0'
+assert.equal(
+  semver.satisfies(String(dshPkg.version), supportedHostRange),
+  true,
+  `Expected DSH host matching ${supportedHostRange}, found ${dshPkg.version}`,
+)
 if (expectedDshVersion) {
   assert.equal(dshPkg.version, expectedDshVersion, `Expected exact DSH ${expectedDshVersion} host, found ${dshPkg.version}`)
 }
@@ -63,26 +72,31 @@ try {
   const installedManifest = JSON.parse(readFileSync(installedManifestPath, 'utf8'))
   const declaredPeers = Object.keys(installedManifest.peerDependencies ?? {})
   const declaredDeps = new Set(Object.keys(installedManifest.dependencies ?? {}))
-  const hostScope = join(dshRoot, 'node_modules', '@deepseek-ai')
   const consumerScope = join(work, 'node_modules', '@deepseek-ai')
   mkdirSync(consumerScope, { recursive: true })
   for (const peer of declaredPeers) {
     assert.ok(peer.startsWith('@deepseek-ai/'), `Unexpected non-DSH peer: ${peer}`)
     const name = peer.slice('@deepseek-ai/'.length)
-    const source = join(hostScope, name)
+    const source = dirname(realpathSync(hostReq.resolve(`${peer}/package.json`)))
     const dest = join(consumerScope, name)
     assert.ok(existsSync(source), `Missing host peer ${peer} at ${source}`)
     assert.equal(existsSync(dest), false, `Peer ${peer} must be supplied by DSH host, not pre-installed by npm`)
     symlinkSync(source, dest, isWin ? 'junction' : 'dir')
   }
 
-  const undeclaredHostPkg = readdirSync(hostScope)
-    .map(name => `@deepseek-ai/${name}`)
-    .find(pkgName => !declaredPeers.includes(pkgName) && !declaredDeps.has(pkgName))
-  assert.ok(undeclaredHostPkg, 'Expected at least one undeclared @deepseek-ai/* package in DSH host')
+  const undeclaredHostPkg = Object.keys(dshPkg.dependencies ?? {})
+    .filter(pkgName => pkgName.startsWith('@deepseek-ai/') && !declaredPeers.includes(pkgName) && !declaredDeps.has(pkgName))
+    .find(pkgName => {
+      try {
+        hostReq.resolve(`${pkgName}/package.json`)
+        return true
+      } catch {
+        return false
+      }
+    })
+  assert.ok(undeclaredHostPkg, 'Expected at least one resolvable undeclared @deepseek-ai/* package in DSH host')
 
   const consumerRootReal = realpathSync(work)
-  const dshRootReal = realpathSync(dshRoot)
 
   const verifyScript = join(work, 'verify.mjs')
   writeFileSync(verifyScript, `
@@ -106,8 +120,25 @@ assert.equal(typeof observation.apply, 'function')
 const consumerReq = createRequire(import.meta.url)
 const harnessPkgPath = consumerReq.resolve('@spectershell/dsh-harness-zcode/package.json')
 const harnessPkg = JSON.parse(readFileSync(harnessPkgPath, 'utf8'))
-const hostPkgPath = ${JSON.stringify(join(dshRoot, 'package.json'))}
+const hostPkgPath = ${JSON.stringify(dshPkgPathReal)}
 const hostReq = createRequire(hostPkgPath)
+const semver = hostReq('semver')
+
+assert.equal(
+  semver.satisfies(${JSON.stringify(dshPkg.version)}, harnessPkg.engines.dsh),
+  true,
+  'Installed DSH host must satisfy packed engines.dsh under default semver',
+)
+const hostCordisPkg = JSON.parse(readFileSync(realpathSync(hostReq.resolve('@deepseek-ai/cordis/package.json')), 'utf8'))
+for (const [peer, range] of Object.entries(harnessPkg.peerDependencies ?? {})) {
+  const peerManifest = JSON.parse(readFileSync(realpathSync(hostReq.resolve(peer + '/package.json')), 'utf8'))
+  assert.equal(peerManifest.name, peer, \`Resolved peer manifest name mismatch for \${peer}\`)
+  assert.equal(
+    semver.satisfies(peerManifest.version, range),
+    true,
+    \`Installed host \${peer}@\${peerManifest.version} must satisfy packed peer range \${range} under default semver\`,
+  )
+}
 
 const runtimeEntries = [
   '@spectershell/dsh-harness-zcode',
@@ -155,15 +186,17 @@ function assertPeerIdentityFromAnchor(anchorFile, peer) {
 }
 
 // Verify every declared peer resolves identically (both package.json and ESM runtime entry)
-// from EVERY installed runtime entry path to the exact verified DSH 0.3.0-rc.2 host tree.
+// from EVERY installed runtime entry path to the exact verified DSH host tree.
 for (const entryFile of runtimeEntries) {
   for (const peer of peerNames) {
     assertPeerIdentityFromAnchor(entryFile, peer)
   }
 }
 
-// Negative proof 1: undeclared host-only package must NOT resolve from the installed runtime entry.
+// Positive control + negative proof 1: undeclared host-only package resolves from host,
+// and must NOT resolve from the installed runtime entry.
 const mainReq = createRequire(runtimeEntries[0])
+assert.ok(hostReq.resolve(${JSON.stringify(undeclaredHostPkg + '/package.json')}))
 assert.throws(
   () => mainReq.resolve(${JSON.stringify(undeclaredHostPkg + '/package.json')}),
   { code: 'MODULE_NOT_FOUND' },
@@ -200,7 +233,6 @@ try {
 
 // Verify direct dependency @deepseek-ai/schemastery (if declared) comes from consumer tree, not DSH host.
 if (harnessPkg.dependencies?.['@deepseek-ai/schemastery']) {
-  const semver = hostReq('semver')
   const schemasteryPkgPath = realpathSync(mainReq.resolve('@deepseek-ai/schemastery/package.json'))
   assert.ok(schemasteryPkgPath.startsWith(${JSON.stringify(consumerRootReal + sep)}))
   assert.ok(!schemasteryPkgPath.startsWith(${JSON.stringify(dshRootReal + sep)}))
@@ -218,7 +250,7 @@ assert.ok(!markedPkgPath.startsWith(${JSON.stringify(dshRootReal + sep)}), 'mark
 const markedPkg = JSON.parse(readFileSync(markedPkgPath, 'utf8'))
 assert.equal(markedPkg.version, '16.4.2', 'installed marked version must match exact pin 16.4.2')
 
-console.log('Packed dsh-harness-zcode ESM consumer proof OK (DSH ' + ${JSON.stringify(dshPkg.version)} + ', ' + peerNames.length + ' peers x ' + runtimeEntries.length + ' runtime entries verified, undeclared blocked: ${undeclaredHostPkg})')
+console.log('Packed dsh-harness-zcode ESM consumer proof OK (DSH ' + ${JSON.stringify(dshPkg.version)} + ', cordis ' + hostCordisPkg.version + ', ' + peerNames.length + ' peers x ' + runtimeEntries.length + ' runtime entries verified, undeclared blocked: ${undeclaredHostPkg})')
 `, 'utf8')
 
   execFileSync(process.execPath, ['--experimental-import-meta-resolve', verifyScript], { cwd: work, stdio: 'inherit' })

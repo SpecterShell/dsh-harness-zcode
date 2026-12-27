@@ -73,8 +73,6 @@ async function main(): Promise<void> {
   const { SubagentRuntime } = await native('dsh-subagent')
   const subagentSpawn = await native('dsh-subagent-spawn-in-process')
   const subagentFork = await native('dsh-subagent-fork-in-process')
-  const workflowPtc = await native('dsh-workflow-ptc')
-  const toolWorkflow = await native('dsh-tool-workflow')
   const toolSubagentControl = await native('dsh-tool-subagent-control')
   const toolSubagent = await native('dsh-tool-subagent')
   const NodePtcRuntime = (await native('dsh-ptc-runtime-node')).default
@@ -105,8 +103,6 @@ async function main(): Promise<void> {
     ['command-compact', commandCompact],
     ['skill-filesystem', skillFilesystem],
     ['tool-skill', toolSkill],
-    ['workflow-ptc', workflowPtc],
-    ['tool-workflow', toolWorkflow],
     ['tool-subagent-control', toolSubagentControl],
     ['tool-subagent', toolSubagent],
   ])) {
@@ -174,8 +170,6 @@ async function main(): Promise<void> {
       if (name === '@deepseek-ai/dsh-command-compact') return { ...row, name: 'cordis:command-compact' }
       if (name === '@deepseek-ai/dsh-skill-filesystem') return { ...row, name: 'cordis:skill-filesystem' }
       if (name === '@deepseek-ai/dsh-tool-skill') return { ...row, name: 'cordis:tool-skill' }
-      if (name === '@deepseek-ai/dsh-workflow-ptc') return { ...row, name: 'cordis:workflow-ptc' }
-      if (name === '@deepseek-ai/dsh-tool-workflow') return { ...row, name: 'cordis:tool-workflow' }
       if (name === '@deepseek-ai/dsh-tool-subagent-control') return { ...row, name: 'cordis:tool-subagent-control' }
       if (name === '@deepseek-ai/dsh-tool-subagent') return { ...row, name: 'cordis:tool-subagent' }
       return row
