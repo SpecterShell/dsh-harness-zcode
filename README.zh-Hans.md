@@ -13,7 +13,7 @@
 dsh plugin --profile web add @spectershell/dsh-harness-zcode
 ```
 
-该命令从 [npm](https://www.npmjs.com/package/@spectershell/dsh-harness-zcode) 安装已发布的包。安装后重启 DSH，新建会话时即可选择四套 ZCode 预设。要求 DSH `>=0.3.0-rc.1 <0.4.0-0` 和 Node.js 24.9 及以上版本。
+该命令从 [npm](https://www.npmjs.com/package/@spectershell/dsh-harness-zcode) 安装已发布的包。安装后重启 DSH，新建会话时即可选择四套 ZCode 预设。要求 DSH `>=0.3.0-rc.1 <0.4.0-0 || >=0.4.0-alpha.3 <0.5.0-0` 和 Node.js 24.9 及以上版本。
 
 ## 功能
 
@@ -21,9 +21,9 @@ dsh plugin --profile web add @spectershell/dsh-harness-zcode
 
 | 预设 | 说明 |
 | --- | --- |
-| **ZCode mode** (`zcode`) | ZCode 工具集与不冲突的 profile 工具并用。<ul><li>隐藏与 ZCode 功能重叠的内置工具：`read`、`write`、`edit`、`apply_patch`、`glob`、`grep`、`bash`、`pwsh`。</li><li>保留其余宿主工具及后续安装的第三方插件工具。</li><li>包含 `skill` 加载器、子 Agent、消息与工作流。</li></ul> |
-| **ZCode strict mode** (`zcode-strict`) | 仅开放 ZCode 工具集、技能加载与委派工具。<ul><li>提供 `Read`、`Write`、`Edit`、`Bash`；将 `searchMode` 设为 `tools` 时增加 `Glob` 和 `Grep`。</li><li>包含 `skill`、子 Agent、消息与工作流。</li><li>隐藏 profile 中其他插件注册的无关工具。</li></ul> |
-| **ZCode PTC** (`zcode-ptc`) | 通过 `run_code` 调用 ZCode 工具。<ul><li>模型只直接调用 `run_code`，在程序内调用启用的 ZCode 工具和委派工具（`subagent`、`subagent_fork`、`workflow`）。</li><li>设置 `completePersona: false`，让 PTC 传输说明与 ZCode 提示词一起渲染，同时隐藏 DSH 自开发运行时上下文。</li></ul> |
+| **ZCode mode** (`zcode`) | ZCode 工具集与不冲突的 profile 工具并用。<ul><li>隐藏与 ZCode 功能重叠的内置工具：`read`、`write`、`edit`、`apply_patch`、`glob`、`grep`、`bash`、`pwsh`。</li><li>保留其余宿主工具及后续安装的第三方插件工具。</li><li>包含 `skill` 加载器、子 Agent 与消息工具。</li></ul> |
+| **ZCode strict mode** (`zcode-strict`) | 仅开放 ZCode 工具集、技能加载与子 Agent 委派工具。<ul><li>提供 `Read`、`Write`、`Edit`、`Bash`；将 `searchMode` 设为 `tools` 时增加 `Glob` 和 `Grep`。</li><li>包含 `skill`、子 Agent 与消息工具。</li><li>隐藏 profile 中其他插件注册的无关工具。</li></ul> |
+| **ZCode PTC** (`zcode-ptc`) | 通过 `run_code` 调用 ZCode 工具。<ul><li>模型只直接调用 `run_code`，在程序内调用启用的 ZCode 工具和子 Agent 工具（`subagent`、`subagent_fork`）。</li><li>设置 `completePersona: false`，让 PTC 传输说明与 ZCode 提示词一起渲染，同时隐藏 DSH 自开发运行时上下文。</li></ul> |
 | **ZCode Creator** (`zcode-creator`) | 在严格模式基础上加入 DSH 插件开发工具。<ul><li>新增 `cordis_inspect_list` 和 `cordis_inspect_query` 用于运行时检查。</li><li>宿主提供 profile 上下文时启用 `plugin_manager` 和 `plugin_market`。</li><li>保留 DSH 自开发运行时上下文（`suppressHarnessContext: false`）。</li></ul> |
 
 四套预设均会加载用户级与项目级 `AGENTS.md`。

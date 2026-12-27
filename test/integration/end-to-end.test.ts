@@ -83,7 +83,6 @@ await test('a selected ZCode preset runs a real Read through the loop', { timeou
       'subagent',
       'subagent_fork',
       'wait_agent',
-      'workflow',
     ],
   )
   assert.ok(events.includes('assistant/message'), 'the loop produced an assistant message')

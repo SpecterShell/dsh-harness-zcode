@@ -8,7 +8,7 @@ import { readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
-import { mount, mountSessions, createSession, localShellExecutor, native, temporary } from '../fixtures/native-host.ts'
+import { mount, mountSessions, createSession, registerAgent, localShellExecutor, native, temporary } from '../fixtures/native-host.ts'
 import type { HostValue } from '../fixtures/native-host.ts'
 
 const { Context } = await native('cordis')
@@ -43,8 +43,6 @@ const pluginMarketTools = await native('dsh-plugin-market/tools')
 const { SubagentRuntime } = await native('dsh-subagent')
 const subagentSpawn = await native('dsh-subagent-spawn-in-process')
 const subagentFork = await native('dsh-subagent-fork-in-process')
-const workflowPtc = await native('dsh-workflow-ptc')
-const toolWorkflow = await native('dsh-tool-workflow')
 const toolSubagentControl = await native('dsh-tool-subagent-control')
 const toolSubagent = await native('dsh-tool-subagent')
 const NodePtcRuntime = (await native('dsh-ptc-runtime-node')).default
@@ -66,7 +64,6 @@ const DELEGATION_TOOLS = [
   'subagent',
   'subagent_fork',
   'wait_agent',
-  'workflow',
 ]
 const INSPECT_TOOLS = ['cordis_inspect']
 
@@ -339,8 +336,6 @@ await test('the real registry mounts all scopes and enforces their inherited-too
     ['@deepseek-ai/dsh-tool-skill', 'tool-skill'],
     ['@deepseek-ai/dsh-tool-subagent-control', 'tool-subagent-control'],
     ['@deepseek-ai/dsh-tool-subagent', 'tool-subagent'],
-    ['@deepseek-ai/dsh-workflow-ptc', 'workflow-ptc'],
-    ['@deepseek-ai/dsh-tool-workflow', 'tool-workflow'],
     ['@deepseek-ai/dsh-command-compact', 'command-compact'],
     ['@deepseek-ai/dsh-tool-registry-ptc', 'tool-registry-ptc'],
     ['@deepseek-ai/dsh-tool-cordis', 'tool-cordis'],
@@ -358,8 +353,6 @@ await test('the real registry mounts all scopes and enforces their inherited-too
     ['tool-skill', toolSkill],
     ['tool-subagent-control', toolSubagentControl],
     ['tool-subagent', toolSubagent],
-    ['workflow-ptc', workflowPtc],
-    ['tool-workflow', toolWorkflow],
     ['command-compact', commandCompact],
     ['tool-registry-ptc', toolRegistryPtc],
     ['tool-cordis', toolCordis],
@@ -448,7 +441,7 @@ await test('the real registry mounts all scopes and enforces their inherited-too
         agent.ctx = scope.ctx
       },
     })
-    const remove = await host.agents.register(agent)
+    const remove = await registerAgent(host, agent)
     t.after(() => remove())
     return agent
   }
@@ -474,7 +467,12 @@ await test('the real registry mounts all scopes and enforces their inherited-too
   }
 
   const strict = await createAgent('zcode-strict-agent')
+  const removeHostWorkflow = host.tools.register(hostTool('workflow'))
+  assert.ok(host.tools.get('workflow'), 'positive control: host workflow tool exists before preset isolation')
   await presets.mount(strict.ctx, 'zcode-strict')
+  assert.equal(host.tools.get('workflow', scopeOf(strict.ctx)), undefined, 'zcode-strict hides host-registered workflow tool')
+  removeHostWorkflow()
+  assert.equal(host.tools.get('workflow'), undefined)
   assert.equal(host.commands.find(strict, 'compact')?.name, 'compact')
   const compact = await host.commands.execute(strict, '/compact', [], new AbortController().signal)
   assert.equal(typeof compact?.commandId, 'string')
@@ -560,22 +558,69 @@ await test('the real registry mounts all scopes and enforces their inherited-too
   assert.ok(!ptcContextNames.includes('harness:source'), 'zcode-ptc suppresses harness:source')
   assert.ok(!ptcContextNames.includes('app:web-surface'), 'zcode-ptc suppresses app:web-surface')
   const ptcPromptText = renderPrompt(ptcPrompt)
+  const expectedPtcSdkTools = [
+    ...ZCODE_TOOLS,
+    ...DELEGATION_TOOLS,
+    'mcp__demo__search',
+    'skill',
+    'web_search',
+    'working_directory',
+  ].sort()
   const toolArgsMapMatch = /interface ToolArgsMap \{([\s\S]*?)\n\}/u.exec(ptcPromptText)
-  assert.ok(toolArgsMapMatch, 'PTC prompt must declare interface ToolArgsMap SDK bindings')
-  const toolArgsMapBody = toolArgsMapMatch[1]!
-  for (const allowedName of ZCODE_TOOLS) {
-    assert.match(
-      toolArgsMapBody,
-      new RegExp(`^\\s+${allowedName}:\\s*\\{`, 'mu'),
-      `PTC ToolArgsMap declares permitted ZCode tool ${allowedName}`,
+  if (toolArgsMapMatch) {
+    const toolArgsMapBody = toolArgsMapMatch[1]!
+    const declaredSdkTools = [...toolArgsMapBody.matchAll(/^ {2}([A-Za-z0-9_]+):/gmu)].map(m => m[1]!).sort()
+    assert.deepEqual(
+      declaredSdkTools,
+      expectedPtcSdkTools,
+      'PTC ToolArgsMap must match the exact approved ZCode PTC capability matrix',
     )
-  }
-  for (const deniedName of deniedPtcTools) {
-    assert.doesNotMatch(
-      toolArgsMapBody,
-      new RegExp(`^\\s+${deniedName}:\\s*`, 'mu'),
-      `PTC ToolArgsMap omits denied host tool ${deniedName}`,
+    for (const allowedName of ZCODE_TOOLS) {
+      assert.match(
+        toolArgsMapBody,
+        new RegExp(`^\\s+${allowedName}:\\s*\\{`, 'mu'),
+        `PTC ToolArgsMap declares permitted ZCode tool ${allowedName}`,
+      )
+    }
+    for (const deniedName of deniedPtcTools) {
+      assert.doesNotMatch(
+        toolArgsMapBody,
+        new RegExp(`^\\s+${deniedName}:\\s*`, 'mu'),
+        `PTC ToolArgsMap omits denied host tool ${deniedName}`,
+      )
+    }
+  } else {
+    const bindingPattern = /^tools\.([A-Za-z0-9_]+):\s*\(args:(?!\s*never\b)\s*\S/gmu
+    assert.deepEqual([...('tools.bad: (args: never) => Promise<void>').matchAll(bindingPattern)], [], 'PTC SDK regex must reject args: never')
+    assert.deepEqual([...('tools.bad: (args:never) => Promise<void>').matchAll(bindingPattern)], [], 'PTC SDK regex must reject args:never')
+    const headings = [...ptcPromptText.matchAll(/^Available `run_code` tool `([^`]+)`:$/gmu)].map(m => m[1]!).sort()
+    const bindings = [...ptcPromptText.matchAll(bindingPattern)].map(m => m[1]!).sort()
+    assert.ok(headings.length > 0 && bindings.length > 0, 'PTC prompt must declare SDK bindings (ToolArgsMap or tools.<name> signatures)')
+    assert.deepEqual(headings, bindings, 'PTC prompt headings and tools.<name> signatures must match')
+    assert.deepEqual(
+      bindings,
+      expectedPtcSdkTools,
+      'PTC SDK bindings must match the exact approved ZCode PTC capability matrix',
     )
+    for (const allowedName of ZCODE_TOOLS) {
+      assert.match(
+        ptcPromptText,
+        new RegExp(`^tools\\.${allowedName}:\\s*\\(args:\\s*\\{`, 'mu'),
+        `PTC SDK declares object-shaped args for permitted ZCode tool ${allowedName}`,
+      )
+    }
+    for (const deniedName of deniedPtcTools) {
+      assert.doesNotMatch(
+        ptcPromptText,
+        new RegExp(`^Available \`run_code\` tool \`${deniedName}\`:$`, 'mu'),
+        `PTC SDK omits heading for denied host tool ${deniedName}`,
+      )
+      assert.doesNotMatch(
+        ptcPromptText,
+        new RegExp(`^\\s*tools\\.${deniedName}:`, 'mu'),
+        `PTC SDK omits signature for denied host tool ${deniedName}`,
+      )
+    }
   }
   const result = await host.tools.execute({
     calls: [{

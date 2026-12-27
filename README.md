@@ -13,7 +13,7 @@ Four ZCode agent presets for [DeepSeek Harness](https://github.com/deepseek-ai/d
 dsh plugin --profile web add @spectershell/dsh-harness-zcode
 ```
 
-Installs the published package from [npm](https://www.npmjs.com/package/@spectershell/dsh-harness-zcode). Restart DSH after installation so new sessions offer all four ZCode presets. Requires DSH `>=0.3.0-rc.1 <0.4.0-0` and Node.js 24.9 or later.
+Installs the published package from [npm](https://www.npmjs.com/package/@spectershell/dsh-harness-zcode). Restart DSH after installation so new sessions offer all four ZCode presets. Requires DSH `>=0.3.0-rc.1 <0.4.0-0 || >=0.4.0-alpha.3 <0.5.0-0` and Node.js 24.9 or later.
 
 ## Features
 
@@ -21,9 +21,9 @@ Installs the published package from [npm](https://www.npmjs.com/package/@specter
 
 | Preset | Description |
 | --- | --- |
-| **ZCode mode** (`zcode`) | Combines the ZCode tool set with non-overlapping profile tools. <ul><li>Hides built-in tools duplicated by ZCode (`read`, `write`, `edit`, `apply_patch`, `glob`, `grep`, `bash`, `pwsh`).</li><li>Keeps all other host and third-party plugin tools visible.</li><li>Includes `skill`, subagents, messaging, and workflows.</li></ul> |
-| **ZCode strict mode** (`zcode-strict`) | Exposes only the ZCode tool set, skills, and delegation. <ul><li>Provides `Read`, `Write`, `Edit`, and `Bash`, plus `Glob` and `Grep` when `searchMode` is `tools`.</li><li>Includes `skill`, subagents, messaging, and workflows.</li><li>Hides all other profile plugin tools.</li></ul> |
-| **ZCode PTC** (`zcode-ptc`) | Routes the ZCode tools through `run_code`. <ul><li>`run_code` is the only direct tool call; ZCode tools and delegation helpers (`subagent`, `subagent_fork`, `workflow`) run inside each program.</li><li>Sets `completePersona: false` so PTC transport instructions render alongside the ZCode prompt, keeping DSH self-development contexts hidden.</li></ul> |
+| **ZCode mode** (`zcode`) | Combines the ZCode tool set with non-overlapping profile tools. <ul><li>Hides built-in tools duplicated by ZCode (`read`, `write`, `edit`, `apply_patch`, `glob`, `grep`, `bash`, `pwsh`).</li><li>Keeps all other host and third-party plugin tools visible.</li><li>Includes `skill`, subagents, and messaging.</li></ul> |
+| **ZCode strict mode** (`zcode-strict`) | Exposes only the ZCode tool set, skills, and subagent delegation. <ul><li>Provides `Read`, `Write`, `Edit`, and `Bash`, plus `Glob` and `Grep` when `searchMode` is `tools`.</li><li>Includes `skill`, subagents, and messaging.</li><li>Hides all other profile plugin tools.</li></ul> |
+| **ZCode PTC** (`zcode-ptc`) | Routes the ZCode tools through `run_code`. <ul><li>`run_code` is the only direct tool call; ZCode tools and subagent helpers (`subagent`, `subagent_fork`) run inside each program.</li><li>Sets `completePersona: false` so PTC transport instructions render alongside the ZCode prompt, keeping DSH self-development contexts hidden.</li></ul> |
 | **ZCode Creator** (`zcode-creator`) | Extends strict mode with DSH plugin-authoring tools. <ul><li>Adds `cordis_inspect_list` and `cordis_inspect_query` for runtime inspection.</li><li>Adds `plugin_manager` and `plugin_market` when the host supplies a profile context.</li><li>Keeps DSH self-development runtime contexts visible (`suppressHarnessContext: false`).</li></ul> |
 
 User and project `AGENTS.md` files apply in all four presets.

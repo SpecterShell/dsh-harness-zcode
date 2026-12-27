@@ -5,7 +5,7 @@
   "type": "module",
   "main": "index.js",
   "peerDependencies": {
-    "@deepseek-ai/cordis": "^4.1.0",
-    "@deepseek-ai/dsh-llm": ">=0.2.2-rc.3 <0.3.0"
+    "@deepseek-ai/cordis": "^4.1.0 || >=4.2.2-alpha.1 <5.0.0-0",
+    "@deepseek-ai/dsh-llm": ">=0.3.0-rc.1 <0.4.0-0 || >=0.4.0-alpha.3 <0.5.0-0"
   }
 }
